@@ -14,7 +14,7 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 from tests.repro_harness import run_dpo, run_ppo
-from tests.tiny_lm import VOCAB, tiny_causal_lm
+from tests.tiny_lm import VOCAB, TinyCharTokenizer, tiny_causal_lm
 
 from rlpost.config import TrainingConfig
 from rlpost.dpo_engine import DPOTrainer
@@ -77,7 +77,7 @@ def _build_dpo(config: TrainingConfig) -> DPOTrainer:
         config,
         policy_model=policy,
         reference_model=reference,
-        tokenizer=None,
+        tokenizer=TinyCharTokenizer(),
     )
 
 

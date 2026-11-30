@@ -386,7 +386,8 @@ def load_policy(model: ModelConfig, *, local_files_only: bool = False) -> Loaded
 
     Args:
         model: Reads ``policy_model_id``, ``policy_model_revision``, and
-            ``dtype``. ``reference_model_id`` is not read.
+            ``dtype``. There is no reference model id. The reference is
+            a frozen copy of this policy.
         local_files_only: When true, do not call the Hub. A directory from
             ``save_pretrained`` loads either way.
 

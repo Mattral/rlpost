@@ -88,14 +88,13 @@ class ModelConfig(BaseConfig):
 
     ``load_policy`` reads ``policy_model_id``, ``policy_model_revision``, and
     ``dtype``. The revision is a 40-character commit SHA. An empty string is
-    the stored default and is not a pin. ``reference_model_id`` is not loaded.
-    The reference is a frozen copy of the policy.
+    the stored default and is not a pin. There is no reference model id.
+    The reference is a frozen copy of the loaded policy.
 
     Attributes:
         policy_model_id: Hugging Face model id or a local directory.
         policy_model_revision: Pinned revision of that model. Empty, or a
             40-character lowercase commit SHA.
-        reference_model_id: Stored id. ``load_policy`` does not read it.
         dtype: ``float32``, ``float16``, or ``bfloat16``. Passed to
             ``from_pretrained``.
     """
@@ -110,13 +109,6 @@ class ModelConfig(BaseConfig):
             "Pinned Hugging Face revision of the policy. A 40-character "
             "lowercase commit SHA. load_policy rejects any other string, "
             "including main. Empty is the stored default and is not a pin."
-        ),
-    )
-    reference_model_id: str = Field(
-        default="gpt2",
-        description=(
-            "Stored reference id. load_policy does not read it. The reference "
-            "is a frozen copy of the policy."
         ),
     )
     dtype: Literal["float32", "float16", "bfloat16"] = Field(
@@ -436,10 +428,11 @@ class TrainingConfig(BaseConfig):
     def toy_mode(cls: type["TrainingConfig"]) -> "TrainingConfig":
         """Small stored defaults for local tests.
 
-        Policy and reference ids are ``distilgpt2``. The dataset name is
-        ``Anthropic/hh-rlhf`` and the batch size is 8. These are stored
-        defaults. They are not a measured run. The tiny commands overwrite
-        the fields they use.
+        The policy id is ``distilgpt2`` and ``policy_model_revision`` is
+        empty. ``load_policy`` rejects that empty revision. The dataset
+        name is ``Anthropic/hh-rlhf`` and the batch size is 8. These are
+        stored defaults. They are not a measured run. The tiny commands
+        overwrite the fields they use. There is no reference model id.
 
         Returns:
             TrainingConfig with the toy overrides applied.
@@ -451,7 +444,6 @@ class TrainingConfig(BaseConfig):
             model=ModelConfig(
                 policy_model_id="distilgpt2",
                 policy_model_revision="",
-                reference_model_id="distilgpt2",
                 dtype="float32",
             ),
             optimization=OptimizationConfig(
@@ -486,8 +478,13 @@ class TrainingConfig(BaseConfig):
     def default_config(cls: type["TrainingConfig"]) -> "TrainingConfig":
         """Build the default TrainingConfig.
 
-        The policy and reference model ids are ``meta-llama/Llama-2-7b``.
-        This is a stored default. It is not a measured run.
+        The policy id is ``Qwen/Qwen2.5-0.5B-Instruct``. The revision
+        ``7ae557604adf67be50417f59c2c2f167def9a775`` is the ``sha`` field
+        from the Hugging Face model API, looked up on 2026-11-30. That
+        response's ``lastModified`` was 2024-09-25T12:32:56Z, and the
+        model was not gated. This is a stored default. It is not a
+        measured run. Nothing in the commands calls ``load_policy`` on
+        it yet. There is no reference model id.
 
         Returns:
             TrainingConfig.
@@ -497,9 +494,8 @@ class TrainingConfig(BaseConfig):
             seed=42,
             log_to_wandb=True,
             model=ModelConfig(
-                policy_model_id="meta-llama/Llama-2-7b",
-                policy_model_revision="",
-                reference_model_id="meta-llama/Llama-2-7b",
+                policy_model_id="Qwen/Qwen2.5-0.5B-Instruct",
+                policy_model_revision="7ae557604adf67be50417f59c2c2f167def9a775",
                 dtype="float32",
             ),
             optimization=OptimizationConfig(

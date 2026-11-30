@@ -121,7 +121,6 @@ def _config(directory: Path, *, dtype: str = "float32", revision: str = _SHA) ->
     return ModelConfig(
         policy_model_id=str(directory),
         policy_model_revision=revision,
-        reference_model_id="not-a-repo",
         dtype=dtype,
     )
 
@@ -162,6 +161,27 @@ def test_unpinned_revision_does_not_load(
     monkeypatch.setattr("rlpost.hf_load.AutoTokenizer.from_pretrained", boom)
     with pytest.raises(ValueError, match="commit SHA"):
         load_policy(ModelConfig(policy_model_id="unused", policy_model_revision=revision))
+
+
+def test_toy_mode_revision_is_not_a_pin(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``toy.yaml`` stores an empty revision. ``load_policy`` rejects it.
+
+    ``default.yaml`` stores the Qwen pin. This test does not download it.
+    """
+
+    def boom(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise AssertionError("from_pretrained should not be called")
+
+    monkeypatch.setattr("rlpost.hf_load.AutoModelForCausalLM.from_pretrained", boom)
+    monkeypatch.setattr("rlpost.hf_load.AutoTokenizer.from_pretrained", boom)
+    toy = TrainingConfig.toy_mode().model
+    assert toy.policy_model_revision == ""
+    with pytest.raises(ValueError, match="commit SHA"):
+        load_policy(toy)
+    default = TrainingConfig.default_config().model
+    assert default.policy_model_id == "Qwen/Qwen2.5-0.5B-Instruct"
+    assert default.policy_model_revision == _QWEN_REVISION
 
 
 def test_revision_and_model_id_are_passed(
