@@ -52,6 +52,17 @@ class TestModelConfig:
 
         assert config2.policy_model_id == "gpt2-medium"
 
+    def test_revision_and_dtype_defaults(self) -> None:
+        """The pin is empty until a loader is given a commit SHA."""
+        config = ModelConfig()
+        assert config.policy_model_revision == ""
+        assert config.dtype == "float32"
+
+    def test_dtype_rejects_an_unknown_name(self) -> None:
+        """dtype is the name load_policy passes to from_pretrained."""
+        with pytest.raises(ValidationError):
+            ModelConfig(dtype="float64")
+
 
 class TestOptimizationConfig:
     """Tests for OptimizationConfig (optimizer and learning rate settings)."""
@@ -264,6 +275,8 @@ class TestTrainingConfig:
         config = TrainingConfig.toy_mode()
         assert config.model.policy_model_id == "distilgpt2"
         assert config.model.reference_model_id == "distilgpt2"
+        assert config.model.policy_model_revision == ""
+        assert config.model.dtype == "float32"
         assert config.dataset.batch_size == 8
         assert config.dataset.dataset_name == "Anthropic/hh-rlhf"
 
@@ -271,6 +284,8 @@ class TestTrainingConfig:
         """Verify default_config model id and output directory."""
         config = TrainingConfig.default_config()
         assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
+        assert config.model.policy_model_revision == ""
+        assert config.model.dtype == "float32"
         assert config.output_dir == "./outputs/rlpost_default_run"
 
     def test_config_yaml_loading(self) -> None:
@@ -341,6 +356,8 @@ class TestConfigYAMLLoading:
         toy_yaml_path = Path(__file__).parent.parent / "configs" / "toy.yaml"
         config = TrainingConfig.from_yaml(toy_yaml_path)
         assert config.model.policy_model_id == "distilgpt2"
+        assert config.model.policy_model_revision == ""
+        assert config.model.dtype == "float32"
         assert config.dataset.batch_size == 8
         assert config.alignment.kl_estimator == "k2"
         assert config.alignment.temperature == 1.0
@@ -352,6 +369,8 @@ class TestConfigYAMLLoading:
         default_yaml_path = Path(__file__).parent.parent / "configs" / "default.yaml"
         config = TrainingConfig.from_yaml(default_yaml_path)
         assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
+        assert config.model.policy_model_revision == ""
+        assert config.model.dtype == "float32"
         assert config.optimization.learning_rate == 2e-5
         assert config.alignment.kl_estimator == "k2"
         assert config.alignment.temperature == 1.0

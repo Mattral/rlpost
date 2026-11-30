@@ -5,7 +5,9 @@ log_to_wandb: true
 
 model:
   policy_model_id: meta-llama/Llama-2-7b
+  policy_model_revision: ""
   reference_model_id: meta-llama/Llama-2-7b
+  dtype: float32
 
 optimization:
   learning_rate: 2e-5
