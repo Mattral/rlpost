@@ -13,8 +13,8 @@ Unit-tested on CPU. No GPU benchmark yet.
 
 Check on 2026-11-30, Python 3.12, torch 2.15.0+cpu, `PYTHONPATH=src`:
 
-- `pytest --collect-only -q` collects 233 tests. The per-file counts sum to 233.
-- `pytest -q` exits 0 and prints 233 progress marks. `/usr/bin/time` reported 108.57s.
+- `pytest --collect-only -q` collects 235 tests. The per-file counts sum to 235.
+- `pytest -q` exits 0 and prints 235 progress marks. `/usr/bin/time` reported 106.23s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
 
 Recount after you change tests:

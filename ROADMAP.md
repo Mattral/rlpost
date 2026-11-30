@@ -1545,6 +1545,18 @@ Cover:
     Ruff check and ruff format check pass. The new tests cover the
     clip and the wandb flag. The tests that left only asserted
     removed fields, so the count stayed 233.
+  - 2026-11-30. `BaseConfig` sets `extra="forbid"`. An unknown key raises.
+    A YAML that still has `warmup_ratio` raises. A typo
+    `max_grad_nrom` raises, and the error names that key.
+    `configs/toy.yaml` and `configs/default.yaml` still load.
+    `missing_eos_penalty` is only a `RolloutGenerator` argument. It is
+    not settable from config. S0.11e decides whether it comes back as
+    a field.
+    Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 235 passed.
+    `pytest --collect-only -q` collects 235. `pytest -q` exited 0 and
+    printed 235 progress marks. It did not print its own duration
+    line. `/usr/bin/time` reported 106.23s. Ruff check and ruff format
+    check pass.
 
 ### [ ] S0.11e Real model and data path
 - Depends on: S0.11a and S0.11b. Prerequisite for S1.2.
@@ -1915,3 +1927,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-11-12 · S0.11c · One training path each for SFT and the reward model. The Hugging Face trainers, the eval wiring, and `warmup_ratio` are gone. There is no `[train]` extra. 235 passed. · 744dcfb
 - 2026-11-19 · S0.11c · Unread LoRA fields and the `[lora]` extra are removed. Re-add LoRA only with code that applies it and a test that only adapter weights change. 233 passed. · d63e243
 - 2026-11-30 · S0.11d · `max_grad_norm=0` skips clipping. `log_to_wandb` is the config field. Unread config fields are removed. Batch order is the Python, NumPy, and torch RNGs the checkpoint already stores. `frozen_reference_copy` lives in `repro.py`. 233 passed. · 32ffc3b, 4369601, 4bfb3d1
+- 2026-11-30 · S0.11d · Unknown config keys raise. `missing_eos_penalty` is only a RolloutGenerator argument and is not settable from config. 235 passed. · b722f02
