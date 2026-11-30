@@ -1609,7 +1609,7 @@ Cover:
     `policy_model_id`, `policy_model_revision`, and `dtype`. The
     revision must be 40 lowercase hex characters. `main` and the empty
     default raise before `from_pretrained`. `dtype` is passed as the
-    `dtype` argument. `reference_model_id` is not read. Dropout is
+    `dtype` argument. No second model was loaded. Dropout is
     disabled first, then the reference is `frozen_reference_copy` of
     that policy.
     Pad ids that disagree raise. A missing pad raises. The pad is not
@@ -1632,8 +1632,8 @@ Cover:
     response mask and `kl_divergence` 0.0. Prompt tokens from the
     chat template are 0 in `completion_mask` and 1 in `attention_mask`.
     `collate_chat_completions` is not wired into the commands.
-    `DPOTrainer.__init__` still downloads when no module is passed.
-    That path is S0.11e-c.
+    The download branch in `DPOTrainer.__init__` was still present
+    at this point. The next note deletes it.
     Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 251 passed.
     `pytest --collect-only -q` lists per-file counts that sum to 251.
     `pytest -q` exited 0 and printed 251 progress marks. It did not
@@ -1644,6 +1644,34 @@ Cover:
     `7ae557604adf67be50417f59c2c2f167def9a775` and check that the
     turn token is `<|im_end|>`. It was not run. The default suite
     does not prove that string.
+  - 2026-11-30. The `from_pretrained` branch in `DPOTrainer.__init__`
+    is deleted. That branch used `trust_remote_code=True`, passed no
+    revision, set a missing pad equal to the eos, loaded a second
+    model from `reference_model_id`, and left dropout on. `DPOTrainer`
+    now requires `policy_model`, `reference_model`, and `tokenizer`.
+    `load_policy` is the only `from_pretrained` in `src/`. `PPOTrainer`
+    already required its modules. The SFT engine, the reward engine,
+    and the CLI have no `from_pretrained` and no `trust_remote_code`.
+    The `__main__` block in `dpo_engine.py` that called the download
+    path is deleted.
+    `reference_model_id` is removed from `ModelConfig`, both YAML
+    files, `toy_mode`, `default_config`, and the tiny command configs.
+    The reference is always `frozen_reference_copy` of the policy.
+    `configs/default.yaml` names `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775`. That value is the
+    `sha` field of
+    `https://huggingface.co/api/models/Qwen/Qwen2.5-0.5B-Instruct`,
+    looked up on 2026-11-30. `lastModified` was
+    `2024-09-25T12:32:56.000Z`. `gated` was false. The commands do
+    not call `load_policy` on that id. That wiring is S0.11e-c.
+    `configs/toy.yaml` keeps `policy_model_revision: ""`.
+    `load_policy` rejects that empty string before `from_pretrained`.
+    Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 257 passed.
+    `pytest --collect-only -q` lists per-file counts that sum to 257.
+    `pytest -q` exited 0 and printed 257 progress marks. It did not
+    print its own duration line. `/usr/bin/time` reported 206.96s.
+    Ruff check and ruff format check pass. The slow Qwen test is
+    still not in that count and was not run.
 
 ### [ ] S0.11e-b Dataset loading
 - Depends on: S0.11e-a.
@@ -1661,6 +1689,12 @@ Cover:
     generator-state note on S0.11d stays for this loader. The tiny
     loops sample with the Python, NumPy, and torch RNGs the checkpoint
     already saves.
+  - 2026-11-30. Truncation to `max_length` can cut the completion's
+    EOS token. `collate_chat_completions` currently slices the prompt
+    ids and the full row with `[:max_length]`. This loader must not
+    keep an over-length row by that slice. It drops the row or flags
+    it. A kept row still contains the turn-ending token the chat
+    template wrote.
 
 ### [ ] S0.11e-c Wire the loaders into the commands
 - Depends on: S0.11e-a and S0.11e-b.
@@ -1704,11 +1738,18 @@ Cover:
     peft. Re-add LoRA only together with code that applies it and a
     test that only the adapter weights change. That is not part of
     S0.11e-a, S0.11e-b, or S0.11e-c.
-  - 2026-11-30. `DPOTrainer.__init__` still calls `from_pretrained`
-    when no module is passed. That path does not pass a revision, does
-    not disable dropout, and sets `pad_token` to `eos_token` when the
-    pad is missing. The four `--tiny` commands pass modules in and do
-    not use it. This item replaces that path when it wires `--model`.
+  - 2026-11-30. S0.11e-a deleted the `from_pretrained` branch in
+    `DPOTrainer.__init__`. The trainer requires the policy, the
+    reference, and the tokenizer. `load_policy` is the only
+    `from_pretrained` in `src/`. This item calls `load_policy` and
+    passes those three objects. It does not put a download back on
+    the trainer. `reference_model_id` is gone. The reference passed
+    in is `frozen_reference_copy` of the loaded policy.
+    `configs/default.yaml` already names
+    `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775`. The commands still
+    do not load it. `configs/toy.yaml` still has an empty revision,
+    and `load_policy` rejects that.
     `missing_eos_penalty` stays a `RolloutGenerator` argument.
     S0.11d left the decision of whether it becomes a config field to
     S0.11e. This split does not add the field.
@@ -2028,3 +2069,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-11-30 · S0.11d · Unknown config keys raise. `missing_eos_penalty` is only a RolloutGenerator argument and is not settable from config. 235 passed. · b722f02
 - 2026-11-30 · S0.11e · Split into S0.11e-a (model and tokenizer), S0.11e-b (datasets), and S0.11e-c (wire the commands and use the stored PPO reference log-probs). · 96dd5a0
 - 2026-11-30 · S0.11e-a · `load_policy` pins a commit SHA and a dtype, takes pad and the turn-ending EOS from the tokenizer and the generation config, and disables dropout before `frozen_reference_copy`. Step 0 on the tiny saved model is ln 2, ratio 1, and KL 0. 251 passed. The slow Qwen download was not run. · b531e43
+- 2026-11-30 · S0.11e-a · `DPOTrainer` requires the policy, the reference, and the tokenizer. `load_policy` is the only `from_pretrained` in `src/`. `reference_model_id` is removed. `default.yaml` pins `Qwen/Qwen2.5-0.5B-Instruct` at `7ae557604adf67be50417f59c2c2f167def9a775`, the Hub `sha` looked up on 2026-11-30. Over-length dataset rows are S0.11e-b: drop or flag them, do not silently truncate the EOS. 257 passed. · 5e848c3
