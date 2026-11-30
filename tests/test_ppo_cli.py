@@ -23,7 +23,6 @@ import pytest
 import torch
 from torch.optim import AdamW
 
-from rlpost.dpo_engine import frozen_reference_copy
 from rlpost.ppo_engine import (
     TINY_PPO_PROMPTS,
     PPOTrainer,
@@ -31,7 +30,7 @@ from rlpost.ppo_engine import (
     run_ppo_training,
     tiny_ppo_config,
 )
-from rlpost.repro import seed_everything
+from rlpost.repro import frozen_reference_copy, seed_everything
 from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm, tiny_value_model
 
 ROOT = Path(__file__).resolve().parents[1]

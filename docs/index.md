@@ -6,7 +6,7 @@ Start with the [README](../README.md) and [ROADMAP.md](../ROADMAP.md).
 
 | Doc | What it is |
 | --- | --- |
-| [DEVELOPMENT.md](DEVELOPMENT.md) | Local setup notes. Some of it still describes commands that do not train |
+| [DEVELOPMENT.md](DEVELOPMENT.md) | How to install and run the CPU checks. The four `--tiny` commands train |
 | [educational_deepdive.md](educational_deepdive.md) | The original walkthrough |
 | [core/ARCHITECTURE.md](core/ARCHITECTURE.md) | What the training code still calls |
 | [governance/contributing.md](governance/contributing.md) | Contribution notes |

@@ -1120,6 +1120,7 @@ Cover:
 - 2026-11-11: S0.11b is done. `run-ppo --tiny` trains on CPU. `train-sft` and `train-reward` remain S0.11c.
 - 2026-11-11: S0.11c is done. `train-sft --tiny` and `train-reward --tiny` train on CPU. S0.11d still owns the silent fallbacks and the DataLoader generator.
 - 2026-11-12: The Hugging Face SFT and reward trainers are deleted. `run_sft_training` and `run_reward_training` are the only training code for those methods. `warmup_ratio` is removed. There is no `[train]` extra. S0.11d still owns the silent fallbacks in `dpo_engine.py`. There is no shuffled training DataLoader today. The generator-state item stays for when S0.11e adds a loader.
+- 2026-11-30: S0.11d is done. `max_grad_norm=0` skips clipping. Unread config fields are gone. The tiny loops resume on the Python, NumPy, and torch RNGs the checkpoint already stores. There is no DataLoader generator. `frozen_reference_copy` lives in `repro.py`. S0.11e is still open.
 
 ### [x] S0.11a DPO batched collation and `run-dpo`
 - Depends on: S0.8.
@@ -1450,7 +1451,7 @@ Cover:
     `/usr/bin/time` reported 113.03s. The two tests that left checked
     `lora_rank` and `lora_target_modules`.
 
-### [ ] S0.11d Config cleanup and dataloader state
+### [x] S0.11d Config cleanup and dataloader state
 - Depends on: S0.8. It does not block S0.11a–c or S0.11e.
 - Remove the remaining silent fallbacks: `max_grad_norm or 1.0`,
   `getattr(config, "log_to_wandb", True)`, and any other `getattr` default
@@ -1508,6 +1509,54 @@ Cover:
     is next edited. S0.11c does not edit those files. This item does
     edit `dpo_engine.py` for the fallbacks, so the move belongs with
     that edit.
+  - 2026-11-30. Done. `max_grad_norm=0` skips clipping.
+    `clip_grad_norm_` with `0` would multiply every gradient by `0`,
+    so `clip_gradients` does not call it. A negative value is rejected.
+    `log_to_wandb` is the `TrainingConfig` field. DPO logs only when
+    that field is true and wandb imported. DPO and `run-ppo` pass
+    `weight_decay`, including `0`.
+    Unread fields left `ModelConfig`, `OptimizationConfig`,
+    `AlignmentConfig`, `DatasetConfig`, `TrainingConfig`, both YAML
+    files, and the tests that only asserted them. The removed names
+    are `policy_model_revision`, `reward_model_id`,
+    `trust_remote_code`, `load_in_8bit`, `load_in_4bit`,
+    `attn_implementation`, `optimizer`, `gradient_accumulation_steps`,
+    `lr_scheduler_type`, `num_train_epochs`, `mixed_precision`,
+    `gradient_checkpointing`, `method`, `ppo_num_epochs`,
+    `missing_eos_penalty` (the `RolloutGenerator` argument stays),
+    `preference_field`, `rejected_field`, `prompt_field`,
+    `eval_batch_size`, `num_workers`, `prefetch_factor`, `pin_memory`,
+    `run_name`, `device`, `wandb_project`, `wandb_entity`,
+    `eval_steps`, `save_steps`, and `save_total_limit`.
+    `trust_remote_code=True` on `from_pretrained` is a call argument,
+    not the deleted field.
+    The tiny loops have no `DataLoader` and no `torch.Generator`.
+    Each batch draw uses `random.randrange`, `np.random.randint`, and
+    `torch.randint` on the global RNGs. `generate_rollout` uses
+    `torch.multinomial` on the global generator. Those RNGs are
+    already in the checkpoint. The existing N=2 then N versus 2N
+    tests still match with `==` and `torch.equal`.
+    `frozen_reference_copy` now lives in `repro.py`. `ppo_engine`
+    still binds the name.
+    Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 233 passed.
+    `pytest --collect-only -q` lists per-file counts that sum to 233.
+    `pytest -q` exited 0 and printed 233 progress marks. It did not
+    print its own duration line. `/usr/bin/time` reported 108.57s.
+    Ruff check and ruff format check pass. The new tests cover the
+    clip and the wandb flag. The tests that left only asserted
+    removed fields, so the count stayed 233.
+  - 2026-11-30. `BaseConfig` sets `extra="forbid"`. An unknown key raises.
+    A YAML that still has `warmup_ratio` raises. A typo
+    `max_grad_nrom` raises, and the error names that key.
+    `configs/toy.yaml` and `configs/default.yaml` still load.
+    `missing_eos_penalty` is only a `RolloutGenerator` argument. It is
+    not settable from config. S0.11e decides whether it comes back as
+    a field.
+    Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 235 passed.
+    `pytest --collect-only -q` collects 235. `pytest -q` exited 0 and
+    printed 235 progress marks. It did not print its own duration
+    line. `/usr/bin/time` reported 106.23s. Ruff check and ruff format
+    check pass.
 
 ### [ ] S0.11e Real model and data path
 - Depends on: S0.11a and S0.11b. Prerequisite for S1.2.
@@ -1566,6 +1615,9 @@ Cover:
     Nothing read them. The `[lora]` extra is removed. Nothing imports
     peft. Re-add LoRA only together with code that applies it and a
     test that only the adapter weights change.
+  - 2026-11-30. `frozen_reference_copy` moved to `repro.py` on S0.11d.
+    `ppo_engine` still binds the name. `train_step` still forwards the
+    reference. The stored `[B, R]` reference log-probs are still unused.
 
 ### [x] S0.9 Delete the orphaned distributed scaffolding
 - Branch: `chore/S0.9-delete-distributed`.
@@ -1874,3 +1926,5 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-11-11 · S0.11c · `train-sft --tiny` masks the loss to completion tokens. `train-reward --tiny` uses `-log sigmoid(r_chosen - r_rejected)`. N=8 on the tiny data: completion NLL falls, and every chosen score rises above rejected. N=2 resume matches with `==` and `torch.equal`. accelerate is the `[train]` extra. 238 passed. · 78622f3, c1a365d
 - 2026-11-12 · S0.11c · One training path each for SFT and the reward model. The Hugging Face trainers, the eval wiring, and `warmup_ratio` are gone. There is no `[train]` extra. 235 passed. · 744dcfb
 - 2026-11-19 · S0.11c · Unread LoRA fields and the `[lora]` extra are removed. Re-add LoRA only with code that applies it and a test that only adapter weights change. 233 passed. · d63e243
+- 2026-11-30 · S0.11d · `max_grad_norm=0` skips clipping. `log_to_wandb` is the config field. Unread config fields are removed. Batch order is the Python, NumPy, and torch RNGs the checkpoint already stores. `frozen_reference_copy` lives in `repro.py`. 233 passed. · 32ffc3b, 4369601, 4bfb3d1
+- 2026-11-30 · S0.11d · Unknown config keys raise. `missing_eos_penalty` is only a RolloutGenerator argument and is not settable from config. 235 passed. · b722f02

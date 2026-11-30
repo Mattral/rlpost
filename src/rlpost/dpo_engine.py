@@ -7,7 +7,6 @@ This module provides:
 - Comparable training loop to PPO
 """
 
-import copy
 import json
 import logging
 import os
@@ -25,10 +24,15 @@ from torch.nn import Module
 from torch.optim import AdamW
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+try:
+    import wandb
+except ImportError:
+    wandb = None
+
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
 from rlpost.dataset import ToyDatasetLoader
-from rlpost.ops import gather_logprobs
+from rlpost.ops import clip_gradients, gather_logprobs
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +374,7 @@ class DPOTrainer:
         self.optimizer = AdamW(
             self.policy_model.parameters(),
             lr=config.optimization.learning_rate,
+            weight_decay=config.optimization.weight_decay,
         )
 
         self.beta = config.alignment.dpo_beta
@@ -613,29 +618,21 @@ class DPOTrainer:
 
         self.optimizer.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(
-            self.policy_model.parameters(),
-            self.config.optimization.max_grad_norm or 1.0,
-        )
+        clip_gradients(self.policy_model.parameters(), self.config.optimization.max_grad_norm)
         self.optimizer.step()
 
         self.step_count += 1
 
-        if getattr(self.config, "log_to_wandb", True):
-            try:
-                import wandb
-
-                wandb.log(
-                    {
-                        "dpo/loss": metrics.dpo_loss,
-                        "dpo/policy_diff_mean": metrics.policy_diff_mean,
-                        "dpo/margin_mean": metrics.margin_mean,
-                        "dpo/accuracy": metrics.accuracy,
-                        "dpo/global_step": self.step_count,
-                    }
-                )
-            except ImportError:
-                pass
+        if self.config.log_to_wandb and wandb is not None:
+            wandb.log(
+                {
+                    "dpo/loss": metrics.dpo_loss,
+                    "dpo/policy_diff_mean": metrics.policy_diff_mean,
+                    "dpo/margin_mean": metrics.margin_mean,
+                    "dpo/accuracy": metrics.accuracy,
+                    "dpo/global_step": self.step_count,
+                }
+            )
 
         return metrics
 
@@ -651,9 +648,9 @@ class DPOTrainer:
 
 
 # Short preference texts for ``run-dpo --tiny``. Lengths differ so the
-# collator right-pads. This is not a DataLoader. S0.11d stores a DataLoader
-# generator. This list is fixed, and each step picks rows with the RNGs
-# the checkpoint already saves.
+# collator right-pads. This is not a DataLoader. The list is fixed, and
+# each step picks rows with the Python, NumPy, and torch RNGs the
+# checkpoint already saves. There is no separate torch.Generator.
 TINY_DPO_PAIRS: tuple[dict[str, str], ...] = (
     {"prompt": "Q: hi", "chosen": "yes", "rejected": "no"},
     {
@@ -691,19 +688,6 @@ class DPORunOutput:
     checkpoint_path: str | None
 
 
-def frozen_reference_copy(policy: Module) -> Module:
-    """Frozen deep copy of the policy as it is right now.
-
-    The training path uses this as π_ref. It is not a second random
-    initialization. A resumed run does not call this: the checkpoint
-    already holds the copy from the start of that run.
-    """
-    reference = copy.deepcopy(policy)
-    reference.requires_grad_(False)
-    reference.eval()
-    return reference
-
-
 def tiny_dpo_config(
     *,
     output_dir: str,
@@ -715,20 +699,18 @@ def tiny_dpo_config(
 
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command actually uses. The learning rate is ``1e-2`` so a few CPU
-    steps move the tiny policy. That is not a tuned rate. ``device`` is
-    ``cpu``. ``log_to_wandb`` is false. ``max_seq_length`` is 32, under
-    the tiny Llama's position limit of 64. The policy and reference ids
-    are ``tiny_lm``. Those ids are not loaded.
+    steps move the tiny policy. That is not a tuned rate. ``log_to_wandb``
+    is false. ``max_seq_length`` is 32, under the tiny Llama's position
+    limit of 64. The policy and reference ids are ``tiny_lm``. Those ids
+    are not loaded.
     """
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.device = "cpu"
     config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
-    config.alignment.method = "dpo"
     config.model.policy_model_id = "tiny_lm"
     config.model.reference_model_id = "tiny_lm"
     config.optimization.learning_rate = 1e-2
@@ -798,7 +780,7 @@ def run_dpo_training(
         raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
     repro.seed_everything(trainer.config.seed)
     if resume_from is None:
-        trainer.reference_model = frozen_reference_copy(trainer.policy_model)
+        trainer.reference_model = repro.frozen_reference_copy(trainer.policy_model)
     models = {
         "policy": trainer.policy_model,
         "reference": trainer.reference_model,
@@ -896,7 +878,6 @@ def _atomic_text(path: Path, text: str) -> None:
 if __name__ == "__main__":
     """Quick test of DPO trainer."""
     config = TrainingConfig.toy_mode()
-    config.alignment.method = "dpo"
 
     trainer = DPOTrainer(config, use_toy=True)
 

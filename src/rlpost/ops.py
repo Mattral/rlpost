@@ -219,3 +219,23 @@ def padding_attention(
     ).to(dtype=torch.long)
     position_ids = (attention_mask.cumsum(dim=-1) - 1).clamp(min=0)
     return attention_mask, position_ids
+
+
+def clip_gradients(parameters, max_grad_norm: float) -> None:
+    """Clip parameter gradients when ``max_grad_norm`` is positive.
+
+    ``0`` leaves the gradients unchanged. ``torch.nn.utils.clip_grad_norm_``
+    with max norm ``0`` multiplies every gradient by ``0``. That is not
+    "no clipping", so this function does not call it. A negative value
+    raises. ``OptimizationConfig.max_grad_norm`` is ``>= 0`` and defaults
+    to ``1.0``.
+    """
+    if isinstance(max_grad_norm, bool) or not isinstance(max_grad_norm, (int, float)):
+        raise TypeError(
+            f"max_grad_norm must be a real number >= 0, got {type(max_grad_norm).__name__}"
+        )
+    if max_grad_norm < 0:
+        raise ValueError(f"max_grad_norm must be >= 0, got {max_grad_norm}")
+    if max_grad_norm == 0:
+        return
+    torch.nn.utils.clip_grad_norm_(parameters, float(max_grad_norm))

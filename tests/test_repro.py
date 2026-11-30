@@ -21,7 +21,6 @@ from rlpost.repro import (
 def _config(tmp: Path, seed: int = 5) -> TrainingConfig:
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.device = "cpu"
     config.log_to_wandb = False
     config.output_dir = str(tmp)
     config.checkpoint_path = str(tmp / "checkpoint.pt")

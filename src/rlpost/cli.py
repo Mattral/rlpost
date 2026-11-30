@@ -318,13 +318,13 @@ def run_ppo(
     """
     from torch.optim import AdamW
 
-    from rlpost.dpo_engine import frozen_reference_copy
     from rlpost.ppo_engine import (
         TINY_PPO_PROMPTS,
         PPOTrainer,
         run_ppo_training,
         tiny_ppo_config,
     )
+    from rlpost.repro import frozen_reference_copy
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm, tiny_value_model
 
     setup_logging(verbose)
@@ -358,6 +358,7 @@ def run_ppo(
         optimizer = AdamW(
             list(policy.parameters()) + list(value.parameters()),
             lr=train_config.optimization.learning_rate,
+            weight_decay=train_config.optimization.weight_decay,
         )
         trainer = PPOTrainer(
             train_config,
@@ -442,10 +443,10 @@ def run_dpo(
     from rlpost.dpo_engine import (
         TINY_DPO_PAIRS,
         DPOTrainer,
-        frozen_reference_copy,
         run_dpo_training,
         tiny_dpo_config,
     )
+    from rlpost.repro import frozen_reference_copy
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm
 
     setup_logging(verbose)

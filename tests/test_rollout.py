@@ -380,8 +380,6 @@ def test_missing_eos_penalty_hits_only_the_truncated_row() -> None:
     score is 6 minus the penalty. This is the Online DPO subtraction,
     applied to the sequence score before it is written onto the token.
     """
-    from rlpost.config import AlignmentConfig
-
     query = torch.tensor(
         [
             [0, 0, 11, 12],
@@ -401,7 +399,7 @@ def test_missing_eos_penalty_hits_only_the_truncated_row() -> None:
     assert plain.rollouts[0].reward.item() == pytest.approx(5.0)
     assert plain.rollouts[1].reward.item() == pytest.approx(6.0)
 
-    penalty = AlignmentConfig(missing_eos_penalty=1.5).missing_eos_penalty
+    penalty = 1.5
     penalized = _generate(plan, query, prompt_lengths, penalty=penalty)
     assert penalized.rewards[0, 5] == pytest.approx(5.0)
     assert torch.count_nonzero(penalized.rewards[0]) == 1

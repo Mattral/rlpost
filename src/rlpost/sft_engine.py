@@ -29,6 +29,7 @@ from torch.optim import AdamW
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
 from rlpost.dpo_engine import collate_completions
+from rlpost.ops import clip_gradients
 
 
 def completion_cross_entropy(
@@ -123,15 +124,14 @@ def tiny_sft_config(
 
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command uses. The learning rate is ``1e-2`` so a few CPU steps move
-    this model. That is not a tuned rate. ``device`` is ``cpu``.
-    ``log_to_wandb`` is false. ``max_seq_length`` is 32. The model id is
-    the string ``tiny_lm`` and is not loaded.
+    this model. That is not a tuned rate. ``log_to_wandb`` is false.
+    ``max_seq_length`` is 32. The model id is the string ``tiny_lm`` and
+    is not loaded.
     """
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.device = "cpu"
     config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
@@ -280,7 +280,7 @@ def run_sft_training(
         value = float(loss.detach())
         optimizer.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
+        clip_gradients(model.parameters(), clip)
         optimizer.step()
         step += 1
         losses.append(value)

@@ -213,7 +213,7 @@ class RolloutGenerator:
             )
         self.eos_token_id = eos_token_id
         self.pad_token_id = pad_token_id
-        # Same number as AlignmentConfig.missing_eos_penalty. None is off.
+        # Constructor argument. None leaves the sequence reward unchanged.
         self.missing_eos_penalty = missing_eos_penalty
 
     @property

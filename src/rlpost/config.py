@@ -12,12 +12,12 @@ Example:
 
     Use toy configuration for local testing:
     >>> toy_config = TrainingConfig.toy_mode()
-    >>> print(toy_config.model_id)  # 'distilgpt2'
+    >>> print(toy_config.model.policy_model_id)  # 'distilgpt2'
 """
 
 import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -27,10 +27,12 @@ class BaseConfig(BaseModel):
     """Abstract base configuration with common settings.
 
     All configuration subclasses inherit from this to ensure consistent
-    model validation, serialization, and reproducibility.
+    model validation, serialization, and reproducibility. An unknown key
+    raises. A removed field or a typo is not dropped.
     """
 
     model_config = {
+        "extra": "forbid",
         "validate_assignment": True,
         "use_enum_values": True,
     }
@@ -82,86 +84,34 @@ class BaseConfig(BaseModel):
 
 
 class ModelConfig(BaseConfig):
-    """Model architecture and checkpoint paths.
-
-    Supports dynamic model selection from Hugging Face, with optional
-    quantization.
+    """Model ids the trainers load.
 
     Attributes:
-        policy_model_id: Hugging Face model ID or local path for policy/actor model.
-        policy_model_revision: Git revision (branch/tag) of policy model.
-        reference_model_id: Hugging Face model ID for reference model (KL constraint).
-        reward_model_id: Hugging Face model ID for reward scoring model.
-        trust_remote_code: Allow loading of custom code from Hugging Face.
-        load_in_8bit: Use 8-bit quantization via bitsandbytes.
-        load_in_4bit: Use 4-bit quantization via bitsandbytes.
-        attn_implementation: Attention mechanism ('flash_attention_2' or 'eager').
+        policy_model_id: Hugging Face model ID or local path for the policy.
+        reference_model_id: Hugging Face model ID for the frozen reference.
     """
 
     policy_model_id: str = Field(
         default="gpt2",
         description="Hugging Face model ID or path for policy (actor) model",
     )
-    policy_model_revision: str = Field(
-        default="main",
-        description="Git revision (branch/tag/commit) of policy model",
-    )
     reference_model_id: str = Field(
         default="gpt2",
         description="Hugging Face model ID for reference model (frozen, for KL penalty)",
     )
-    reward_model_id: str = Field(
-        default="distilbert-base-uncased",
-        description="Hugging Face model ID for reward scoring model",
-    )
-    trust_remote_code: bool = Field(
-        default=False,
-        description="Allow execution of custom code from Hugging Face repositories",
-    )
-    load_in_8bit: bool = Field(
-        default=False,
-        description="Use 8-bit quantization via bitsandbytes",
-    )
-    load_in_4bit: bool = Field(
-        default=False,
-        description="Use 4-bit quantization via bitsandbytes",
-    )
-    attn_implementation: Literal["flash_attention_2", "eager"] = Field(
-        default="eager",
-        description="Attention mechanism to use (flash_attention_2 requires compatible GPU)",
-    )
-
-    @field_validator("load_in_4bit")
-    @classmethod
-    def validate_quantization(cls, v: bool, info: Any) -> bool:
-        """Ensure only one quantization method is enabled."""
-        if v is True and info.data.get("load_in_8bit") is True:
-            raise ValueError("Cannot enable both 8-bit and 4-bit quantization")
-        return v
 
 
 class OptimizationConfig(BaseConfig):
-    """Optimizer and learning rate settings.
+    """Learning rate, weight decay, and the gradient clip.
 
-    Controls gradient-based optimization, learning rate scheduling,
-    and mixed-precision training.
+    The trainers build AdamW. The learning rate is constant.
 
     Attributes:
-        optimizer: Type of optimizer ('adam', 'adamw', 'sgd').
         learning_rate: Peak learning rate for policy training.
-        weight_decay: L2 regularization coefficient.
-        gradient_accumulation_steps: Number of batches to accumulate before backward pass.
-        max_grad_norm: Gradient clipping threshold (L2 norm).
-        lr_scheduler_type: Learning rate schedule ('linear', 'cosine', 'constant').
-        num_train_epochs: Number of complete passes through training dataset.
-        mixed_precision: Mixed precision training mode ('bf16', 'fp16', or 'no').
-        gradient_checkpointing: Enable gradient checkpointing to save memory.
+        weight_decay: L2 regularization coefficient. 0 is legal.
+        max_grad_norm: L2 gradient clip. 0 skips clipping. Must be >= 0.
     """
 
-    optimizer: Literal["adam", "adamw", "sgd"] = Field(
-        default="adamw",
-        description="Optimizer type",
-    )
     learning_rate: float = Field(
         default=1e-5,
         gt=0.0,
@@ -170,34 +120,16 @@ class OptimizationConfig(BaseConfig):
     weight_decay: float = Field(
         default=0.01,
         ge=0.0,
-        description="L2 regularization weight",
-    )
-    gradient_accumulation_steps: int = Field(
-        default=1,
-        ge=1,
-        description="Number of batches before backward pass",
+        description="L2 regularization weight. 0 is legal.",
     )
     max_grad_norm: float = Field(
         default=1.0,
-        gt=0.0,
-        description="Gradient clipping threshold (L2 norm)",
-    )
-    lr_scheduler_type: Literal["linear", "cosine", "constant"] = Field(
-        default="linear",
-        description="Learning rate scheduler type",
-    )
-    num_train_epochs: int = Field(
-        default=1,
-        ge=1,
-        description="Number of training epochs",
-    )
-    mixed_precision: Literal["bf16", "fp16", "no"] = Field(
-        default="no",
-        description="Mixed precision mode (requires compatible GPU for bf16)",
-    )
-    gradient_checkpointing: bool = Field(
-        default=False,
-        description="Enable gradient checkpointing to reduce memory usage",
+        ge=0.0,
+        description=(
+            "L2 gradient clip threshold. 0 skips clipping. "
+            "clip_grad_norm_ with 0 would zero the gradients, so the trainers do not call it. "
+            "Must be >= 0."
+        ),
     )
 
 
@@ -219,9 +151,7 @@ class AlignmentConfig(BaseConfig):
     Controls reward modeling, policy constraints, and advantage computation.
 
     Attributes:
-        method: Alignment method ('ppo', 'dpo').
         ppo_epsilon: PPO clipping ratio.
-        ppo_num_epochs: Number of epochs to train on each batch of rollouts.
         target_kl: Target KL divergence between policy and reference (soft constraint).
         kl_coefficient: Initial coefficient for the PPO KL penalty.
         kl_estimator: Which per-token KL estimator the PPO loss adds. Default k2.
@@ -231,25 +161,15 @@ class AlignmentConfig(BaseConfig):
         entropy_coefficient: Weight of entropy regularization in policy loss.
         value_loss_coefficient: Weight of value function loss.
         value_clip: Clip radius for the value loss. None keeps the half square error.
-        missing_eos_penalty: Subtracted from a truncated sequence reward. None is off.
         temperature: The only sampling and PPO log-prob temperature.
         advantage_normalization: Normalize advantages to zero-mean, unit-variance.
     """
 
-    method: Literal["ppo", "dpo"] = Field(
-        default="ppo",
-        description="Alignment method (PPO or Direct Preference Optimization)",
-    )
     ppo_epsilon: float = Field(
         default=0.2,
         ge=0.0,
         le=1.0,
         description="PPO clipping ratio (epsilon in clipped surrogate objective)",
-    )
-    ppo_num_epochs: int = Field(
-        default=4,
-        ge=1,
-        description="Number of epochs to train on each batch of collected rollouts",
     )
     target_kl: float = Field(
         default=0.1,
@@ -320,18 +240,6 @@ class AlignmentConfig(BaseConfig):
             "When set, must be >= 0. This is not ppo_epsilon."
         ),
     )
-    missing_eos_penalty: float | None = Field(
-        default=None,
-        gt=0,
-        description=(
-            "Subtracted from the sequence reward of a rollout row that hits "
-            "max_response_length without EOS. None leaves that score unchanged. "
-            "An EOS-terminated row is not penalized. Must be > 0 when set. "
-            "TRL 1.17.1 OnlineDPOConfig.missing_eos_penalty is the same subtraction. "
-            "That release's docstring says the penalty must be positive, and its "
-            "trainer does not check the sign."
-        ),
-    )
     temperature: float = Field(
         default=1.0,
         gt=0.0,
@@ -357,15 +265,8 @@ class DatasetConfig(BaseConfig):
         dataset_name: Hugging Face dataset name or local path.
         dataset_split: Which split to use ('train', 'validation', etc.).
         dataset_size: How many leading pairs to keep. None keeps the split.
-        preference_field: Column name for preferred response.
-        rejected_field: Column name for rejected response.
-        prompt_field: Column name for input prompt.
         batch_size: Batch size for training.
-        eval_batch_size: Batch size for evaluation (can differ from training).
         max_seq_length: Maximum sequence length (longer sequences are truncated).
-        num_workers: Number of data loader workers.
-        prefetch_factor: Number of batches to prefetch.
-        pin_memory: Pin memory for faster GPU transfer.
         preprocessing_num_workers: Number of workers for data preprocessing.
     """
 
@@ -384,46 +285,15 @@ class DatasetConfig(BaseConfig):
             "Keep this many pairs from the start of the loaded split. None keeps the split."
         ),
     )
-    preference_field: str = Field(
-        default="chosen",
-        description="Column name for preferred/chosen response",
-    )
-    rejected_field: str = Field(
-        default="rejected",
-        description="Column name for rejected response",
-    )
-    prompt_field: str = Field(
-        default="prompt",
-        description="Column name for input prompt",
-    )
     batch_size: int = Field(
         default=32,
         ge=1,
         description="Batch size for training",
     )
-    eval_batch_size: int = Field(
-        default=64,
-        ge=1,
-        description="Batch size for evaluation (typically larger for efficiency)",
-    )
     max_seq_length: int = Field(
         default=512,
         ge=1,
         description="Maximum sequence length (pads to this length)",
-    )
-    num_workers: int = Field(
-        default=4,
-        ge=0,
-        description="Number of data loader workers (0 = main process only)",
-    )
-    prefetch_factor: int = Field(
-        default=2,
-        ge=1,
-        description="Number of batches to prefetch in data loader",
-    )
-    pin_memory: bool = Field(
-        default=True,
-        description="Pin data loader memory for faster CPU-to-GPU transfer",
     )
     preprocessing_num_workers: int = Field(
         default=4,
@@ -440,27 +310,16 @@ class TrainingConfig(BaseConfig):
     dataset configurations into a single, serializable object.
 
     Attributes:
-        run_name: Experiment name for logging and checkpointing.
         output_dir: Directory for checkpoints, logs, and outputs.
         seed: Random seed for reproducibility.
         checkpoint_path: File path of the training checkpoint. None writes none.
-        device: Training device ('cuda', 'cpu', 'auto').
         log_to_wandb: Enable Weights & Biases logging.
-        wandb_project: W&B project name.
-        wandb_entity: W&B entity (team/username).
-        eval_steps: Evaluate every N training steps (0 = no evaluation).
-        save_steps: Save checkpoint every N training steps.
-        save_total_limit: Maximum number of recent checkpoints to keep.
-        model: Model configuration (paths and quantization).
-        optimization: Optimizer and learning rate settings.
+        model: Model ids.
+        optimization: Learning rate, weight decay, and the gradient clip.
         alignment: RLHF/DPO hyperparameters.
-        dataset: Dataset and data loading configuration.
+        dataset: Dataset and batch settings.
     """
 
-    run_name: str = Field(
-        default="rlhf_alignment_run",
-        description="Experiment name for logging and checkpointing",
-    )
     output_dir: str = Field(
         default="./outputs",
         description="Directory for saving checkpoints and logs",
@@ -478,36 +337,9 @@ class TrainingConfig(BaseConfig):
             "Modal Volume. This repo does not mount either one."
         ),
     )
-    device: Literal["cuda", "cpu", "auto"] = Field(
-        default="auto",
-        description="Training device (auto = cuda if available, else cpu)",
-    )
     log_to_wandb: bool = Field(
         default=True,
         description="Enable Weights & Biases experiment logging",
-    )
-    wandb_project: str = Field(
-        default="rlpost",
-        description="Weights & Biases project name",
-    )
-    wandb_entity: str | None = Field(
-        default=None,
-        description="Weights & Biases entity (team or username)",
-    )
-    eval_steps: int = Field(
-        default=100,
-        ge=0,
-        description="Evaluate model every N steps (0 = no evaluation)",
-    )
-    save_steps: int = Field(
-        default=100,
-        ge=1,
-        description="Save checkpoint every N steps",
-    )
-    save_total_limit: int | None = Field(
-        default=3,
-        ge=1,
-        description="Maximum number of recent checkpoints to keep (None = keep all)",
     )
     model: ModelConfig = Field(
         default_factory=ModelConfig,
@@ -578,58 +410,31 @@ class TrainingConfig(BaseConfig):
 
     @classmethod
     def toy_mode(cls: type["TrainingConfig"]) -> "TrainingConfig":
-        """Create a toy configuration for local testing on single GPU.
+        """Small stored defaults for local tests.
 
-        Toy configuration uses small models and datasets to verify pipeline
-        correctness in <20 minutes on a free-tier T4 GPU.
-
-        Toy settings:
-        - Policy: distilgpt2 (82M params)
-        - Reference: distilgpt2
-        - Reward: prajjwal1/bert-tiny (4.4M params)
-        - Dataset: Anthropic/hh-rlhf (1,000 sample slice, local cache)
-        - Batch size: 8
-        - Grad accumulation: 1
-        - Training steps: ~100 per phase
+        Policy and reference ids are ``distilgpt2``. The dataset name is
+        ``Anthropic/hh-rlhf`` and the batch size is 8. These are stored
+        defaults. They are not a measured run. The tiny commands overwrite
+        the fields they use.
 
         Returns:
-            TrainingConfig with all toy overrides applied.
+            TrainingConfig with the toy overrides applied.
         """
         return cls(
-            run_name="rlhf_toy_run",
             output_dir="./outputs/toy_run",
             seed=42,
-            device="cuda",
             log_to_wandb=True,
-            wandb_project="rlpost-toy",
-            eval_steps=10,
-            save_steps=20,
-            save_total_limit=2,
             model=ModelConfig(
                 policy_model_id="distilgpt2",
-                policy_model_revision="main",
                 reference_model_id="distilgpt2",
-                reward_model_id="prajjwal1/bert-tiny",
-                trust_remote_code=False,
-                load_in_8bit=False,
-                load_in_4bit=False,
-                attn_implementation="eager",
             ),
             optimization=OptimizationConfig(
-                optimizer="adamw",
                 learning_rate=5e-5,
                 weight_decay=0.01,
-                gradient_accumulation_steps=1,
                 max_grad_norm=1.0,
-                lr_scheduler_type="linear",
-                num_train_epochs=1,
-                mixed_precision="no",
-                gradient_checkpointing=False,
             ),
             alignment=AlignmentConfig(
-                method="ppo",
                 ppo_epsilon=0.2,
-                ppo_num_epochs=2,
                 target_kl=0.1,
                 kl_coefficient=0.05,
                 kl_estimator="k2",
@@ -639,22 +444,14 @@ class TrainingConfig(BaseConfig):
                 entropy_coefficient=0.01,
                 value_loss_coefficient=0.5,
                 value_clip=None,
-                missing_eos_penalty=None,
                 temperature=1.0,
                 advantage_normalization=True,
             ),
             dataset=DatasetConfig(
                 dataset_name="Anthropic/hh-rlhf",
                 dataset_split="train",
-                preference_field="chosen",
-                rejected_field="rejected",
-                prompt_field="prompt",
                 batch_size=8,
-                eval_batch_size=16,
                 max_seq_length=256,
-                num_workers=0,
-                prefetch_factor=2,
-                pin_memory=False,
                 preprocessing_num_workers=0,
             ),
         )
@@ -663,47 +460,27 @@ class TrainingConfig(BaseConfig):
     def default_config(cls: type["TrainingConfig"]) -> "TrainingConfig":
         """Build the default TrainingConfig.
 
-        The policy model id is ``meta-llama/Llama-2-7b``. Mixed precision is
-        ``bf16``. This is a stored default. It is not a measured run.
+        The policy and reference model ids are ``meta-llama/Llama-2-7b``.
+        This is a stored default. It is not a measured run.
 
         Returns:
             TrainingConfig.
         """
         return cls(
-            run_name="rlpost_default_run",
             output_dir="./outputs/rlpost_default_run",
             seed=42,
-            device="cuda",
             log_to_wandb=True,
-            wandb_project="rlpost",
-            eval_steps=500,
-            save_steps=500,
-            save_total_limit=5,
             model=ModelConfig(
                 policy_model_id="meta-llama/Llama-2-7b",
-                policy_model_revision="main",
                 reference_model_id="meta-llama/Llama-2-7b",
-                reward_model_id="microsoft/deberta-v3-large",
-                trust_remote_code=False,
-                load_in_8bit=False,
-                load_in_4bit=False,
-                attn_implementation="flash_attention_2",
             ),
             optimization=OptimizationConfig(
-                optimizer="adamw",
                 learning_rate=2e-5,
                 weight_decay=0.01,
-                gradient_accumulation_steps=4,
                 max_grad_norm=1.0,
-                lr_scheduler_type="cosine",
-                num_train_epochs=3,
-                mixed_precision="bf16",
-                gradient_checkpointing=True,
             ),
             alignment=AlignmentConfig(
-                method="ppo",
                 ppo_epsilon=0.2,
-                ppo_num_epochs=4,
                 target_kl=0.1,
                 kl_coefficient=0.1,
                 kl_estimator="k2",
@@ -713,22 +490,14 @@ class TrainingConfig(BaseConfig):
                 entropy_coefficient=0.01,
                 value_loss_coefficient=0.5,
                 value_clip=None,
-                missing_eos_penalty=None,
                 temperature=1.0,
                 advantage_normalization=True,
             ),
             dataset=DatasetConfig(
                 dataset_name="Anthropic/hh-rlhf",
                 dataset_split="train",
-                preference_field="chosen",
-                rejected_field="rejected",
-                prompt_field="prompt",
                 batch_size=32,
-                eval_batch_size=64,
                 max_seq_length=512,
-                num_workers=4,
-                prefetch_factor=2,
-                pin_memory=True,
                 preprocessing_num_workers=4,
             ),
         )
