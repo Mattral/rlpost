@@ -1049,20 +1049,18 @@ def tiny_ppo_config(
 
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command actually uses. The learning rate is ``1e-2`` so a few CPU
-    steps move the tiny policy. That is not a tuned rate. ``device`` is
-    ``cpu``. ``log_to_wandb`` is false. ``max_seq_length`` is 32, under
-    the tiny Llama's position limit of 64. The policy and reference ids
-    are ``tiny_lm``. Those ids are not loaded. ``method`` is ``ppo``.
+    steps move the tiny policy. That is not a tuned rate.
+    ``log_to_wandb`` is false. ``max_seq_length`` is 32, under the tiny
+    Llama's position limit of 64. The policy and reference ids are
+    ``tiny_lm``. Those ids are not loaded.
     """
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.device = "cpu"
     config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
-    config.alignment.method = "ppo"
     config.model.policy_model_id = "tiny_lm"
     config.model.reference_model_id = "tiny_lm"
     config.optimization.learning_rate = 1e-2

@@ -97,19 +97,17 @@ def tiny_reward_config(
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command uses. The learning rate is ``1e-1`` so the tiny scorer can
     separate the fixed pairs in a few steps. That is not a tuned rate.
-    ``device`` is ``cpu``. ``log_to_wandb`` is false. ``max_seq_length``
-    is 32. The model id is the string ``tiny_lm`` and is not loaded.
+    ``log_to_wandb`` is false. ``max_seq_length`` is 32. The policy id
+    is the string ``tiny_lm`` and is not loaded.
     """
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.device = "cpu"
     config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
     config.model.policy_model_id = "tiny_lm"
-    config.model.reward_model_id = "tiny_lm"
     config.optimization.learning_rate = 1e-1
     config.dataset.batch_size = batch_size
     config.dataset.max_seq_length = 32

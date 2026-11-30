@@ -30,30 +30,16 @@ class TestModelConfig:
         """Verify default ModelConfig can be instantiated."""
         config = ModelConfig()
         assert config.policy_model_id == "gpt2"
-        assert config.load_in_8bit is False
-        assert config.attn_implementation == "eager"
+        assert config.reference_model_id == "gpt2"
 
     def test_custom_model_config(self) -> None:
         """Verify custom ModelConfig values are set correctly."""
         config = ModelConfig(
             policy_model_id="meta-llama/Llama-2-7b",
-            reward_model_id="microsoft/deberta-v3-large",
+            reference_model_id="meta-llama/Llama-2-7b",
         )
         assert config.policy_model_id == "meta-llama/Llama-2-7b"
-        assert config.reward_model_id == "microsoft/deberta-v3-large"
-
-    def test_quantization_validation(self) -> None:
-        """Verify that both 8-bit and 4-bit cannot be enabled simultaneously."""
-        with pytest.raises(ValueError, match="Cannot enable both"):
-            ModelConfig(load_in_8bit=True, load_in_4bit=True)
-
-    def test_attn_implementation_literal(self) -> None:
-        """Verify attention implementation is restricted to valid values."""
-        config = ModelConfig(attn_implementation="flash_attention_2")
-        assert config.attn_implementation == "flash_attention_2"
-
-        with pytest.raises(ValueError):
-            ModelConfig(attn_implementation="invalid_attention")
+        assert config.reference_model_id == "meta-llama/Llama-2-7b"
 
     def test_model_config_json_serialization(self) -> None:
         """Verify ModelConfig can be serialized and deserialized as JSON."""
@@ -72,10 +58,9 @@ class TestOptimizationConfig:
     def test_default_optimization_config(self) -> None:
         """Verify default OptimizationConfig values."""
         config = OptimizationConfig()
-        assert config.optimizer == "adamw"
         assert config.learning_rate == 1e-5
-        assert config.mixed_precision == "no"
-        assert config.gradient_checkpointing is False
+        assert config.weight_decay == 0.01
+        assert config.max_grad_norm == 1.0
 
     def test_learning_rate_validation(self) -> None:
         """Verify learning rate must be positive."""
@@ -84,22 +69,11 @@ class TestOptimizationConfig:
         with pytest.raises(ValueError):
             OptimizationConfig(learning_rate=-1e-5)
 
-    def test_mixed_precision_literal(self) -> None:
-        """Verify mixed_precision is restricted to valid values."""
-        for mode in ["bf16", "fp16", "no"]:
-            config = OptimizationConfig(mixed_precision=mode)
-            assert config.mixed_precision == mode
-
+    def test_weight_decay_allows_zero(self) -> None:
+        """0 is legal. A negative weight decay is not."""
+        assert OptimizationConfig(weight_decay=0.0).weight_decay == 0.0
         with pytest.raises(ValueError):
-            OptimizationConfig(mixed_precision="float32")
-
-    def test_gradient_accumulation_steps(self) -> None:
-        """Verify gradient accumulation steps must be >= 1."""
-        with pytest.raises(ValueError):
-            OptimizationConfig(gradient_accumulation_steps=0)
-
-        config = OptimizationConfig(gradient_accumulation_steps=4)
-        assert config.gradient_accumulation_steps == 4
+            OptimizationConfig(weight_decay=-0.01)
 
 
 class TestAlignmentConfig:
@@ -108,7 +82,6 @@ class TestAlignmentConfig:
     def test_default_alignment_config(self) -> None:
         """Verify default AlignmentConfig values."""
         config = AlignmentConfig()
-        assert config.method == "ppo"
         assert config.ppo_epsilon == 0.2
         assert config.target_kl == 0.1
         assert config.gamma == 0.99
@@ -203,25 +176,6 @@ class TestAlignmentConfig:
         config.value_clip = None
         assert config.value_clip is None
 
-    def test_missing_eos_penalty_defaults_to_none(self) -> None:
-        """None leaves the sequence reward. A set penalty must be > 0."""
-        config = AlignmentConfig()
-        assert config.missing_eos_penalty is None
-        assert config.value_clip is None
-
-        config = AlignmentConfig(missing_eos_penalty=1.5)
-        assert config.missing_eos_penalty == 1.5
-
-        with pytest.raises(ValueError):
-            AlignmentConfig(missing_eos_penalty=0)
-        with pytest.raises(ValueError):
-            AlignmentConfig(missing_eos_penalty=-0.5)
-        config = AlignmentConfig()
-        with pytest.raises(ValueError):
-            config.missing_eos_penalty = -1.0
-        config.missing_eos_penalty = None
-        assert config.missing_eos_penalty is None
-
     def test_temperature_positive(self) -> None:
         """temperature divides sampling logits and the PPO log-prob gather. It is not dpo_beta."""
         config = AlignmentConfig()
@@ -240,15 +194,6 @@ class TestAlignmentConfig:
         with pytest.raises(ValueError):
             config.temperature = 0.0
 
-    def test_alignment_method_literal(self) -> None:
-        """Verify alignment method is restricted to valid values."""
-        for method in ["ppo", "dpo"]:
-            config = AlignmentConfig(method=method)
-            assert config.method == method
-
-        with pytest.raises(ValueError):
-            AlignmentConfig(method="invalid_method")
-
 
 class TestDatasetConfig:
     """Tests for DatasetConfig (dataset and data loading)."""
@@ -259,8 +204,8 @@ class TestDatasetConfig:
         assert config.dataset_name == "Anthropic/hh-rlhf"
         assert config.batch_size == 32
         assert config.max_seq_length == 512
-        assert config.pin_memory is True
         assert config.dataset_size is None
+        assert config.preprocessing_num_workers == 4
 
     def test_dataset_size_is_a_positive_prefix_or_absent(self) -> None:
         """None keeps the split. A set size is an int >= 1."""
@@ -282,16 +227,11 @@ class TestDatasetConfig:
         with pytest.raises(ValueError):
             DatasetConfig(max_seq_length=0)
 
-    def test_num_workers_validation(self) -> None:
-        """Verify num_workers is non-negative."""
-        config = DatasetConfig(num_workers=0)
-        assert config.num_workers == 0
-
-        config = DatasetConfig(num_workers=4)
-        assert config.num_workers == 4
-
+    def test_preprocessing_workers_are_non_negative(self) -> None:
+        """The Hugging Face load uses this count. A negative count is rejected."""
+        assert DatasetConfig(preprocessing_num_workers=0).preprocessing_num_workers == 0
         with pytest.raises(ValueError):
-            DatasetConfig(num_workers=-1)
+            DatasetConfig(preprocessing_num_workers=-1)
 
 
 class TestTrainingConfig:
@@ -300,8 +240,7 @@ class TestTrainingConfig:
     def test_default_training_config(self) -> None:
         """Verify default TrainingConfig can be instantiated."""
         config = TrainingConfig()
-        assert config.run_name == "rlhf_alignment_run"
-        assert config.device == "auto"
+        assert config.output_dir == "./outputs"
         assert config.log_to_wandb is True
         assert isinstance(config.model, ModelConfig)
         assert isinstance(config.optimization, OptimizationConfig)
@@ -323,15 +262,15 @@ class TestTrainingConfig:
         """Verify toy configuration uses small models."""
         config = TrainingConfig.toy_mode()
         assert config.model.policy_model_id == "distilgpt2"
-        assert config.model.reward_model_id == "prajjwal1/bert-tiny"
+        assert config.model.reference_model_id == "distilgpt2"
         assert config.dataset.batch_size == 8
-        assert config.optimization.gradient_accumulation_steps == 1
+        assert config.dataset.dataset_name == "Anthropic/hh-rlhf"
 
     def test_default_config(self) -> None:
-        """Verify default_config model id and mixed precision."""
+        """Verify default_config model id and output directory."""
         config = TrainingConfig.default_config()
         assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
-        assert config.optimization.mixed_precision == "bf16"
+        assert config.output_dir == "./outputs/rlpost_default_run"
 
     def test_config_yaml_loading(self) -> None:
         """Verify TrainingConfig can be loaded from YAML file."""
@@ -392,20 +331,6 @@ class TestTrainingConfig:
 
         assert config2.seed == 123
 
-    def test_device_literal(self) -> None:
-        """Verify device is restricted to valid values."""
-        for device in ["cuda", "cpu", "auto"]:
-            config = TrainingConfig(device=device)
-            assert config.device == device
-
-        with pytest.raises(ValueError):
-            TrainingConfig(device="gpu")
-
-    def test_save_total_limit_none(self) -> None:
-        """Verify save_total_limit can be None (keep all checkpoints)."""
-        config = TrainingConfig(save_total_limit=None)
-        assert config.save_total_limit is None
-
 
 class TestConfigYAMLLoading:
     """Integration tests for YAML configuration loading."""
@@ -418,7 +343,6 @@ class TestConfigYAMLLoading:
             assert config.model.policy_model_id == "distilgpt2"
             assert config.dataset.batch_size == 8
             assert config.alignment.kl_estimator == "k2"
-            assert config.alignment.missing_eos_penalty is None
             assert config.alignment.temperature == 1.0
             assert config.checkpoint_path is None
             assert config.dataset.dataset_size is None
@@ -429,9 +353,8 @@ class TestConfigYAMLLoading:
         if default_yaml_path.exists():
             config = TrainingConfig.from_yaml(default_yaml_path)
             assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
-            assert config.optimization.mixed_precision == "bf16"
+            assert config.optimization.learning_rate == 2e-5
             assert config.alignment.kl_estimator == "k2"
-            assert config.alignment.missing_eos_penalty is None
             assert config.alignment.temperature == 1.0
             assert config.checkpoint_path is None
             assert config.dataset.dataset_size is None
@@ -439,17 +362,6 @@ class TestConfigYAMLLoading:
 
 class TestConfigConsistency:
     """Tests for configuration consistency and invariants."""
-
-    def test_batch_size_consistency(self) -> None:
-        """Verify eval_batch_size >= batch_size for efficiency."""
-        config = TrainingConfig(
-            dataset=DatasetConfig(
-                batch_size=16,
-                eval_batch_size=8,  # Smaller eval batch is inefficient
-            )
-        )
-        # This should be allowed (no validation), but users should follow convention
-        assert config.dataset.eval_batch_size == 8
 
     def test_learning_rate(self) -> None:
         """Verify a set learning rate is stored."""
@@ -464,10 +376,10 @@ class TestConfigConsistency:
         """Verify alignment and optimization configs are compatible."""
         config = TrainingConfig(
             alignment=AlignmentConfig(ppo_epsilon=0.2),
-            optimization=OptimizationConfig(mixed_precision="bf16"),
+            optimization=OptimizationConfig(max_grad_norm=0.0),
         )
         assert config.alignment.ppo_epsilon == 0.2
-        assert config.optimization.mixed_precision == "bf16"
+        assert config.optimization.max_grad_norm == 0.0
 
 
 if __name__ == "__main__":
