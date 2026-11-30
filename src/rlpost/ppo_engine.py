@@ -140,8 +140,8 @@ from rlpost.config import (
     OptimizationConfig,
     TrainingConfig,
 )
-from rlpost.dpo_engine import frozen_reference_copy
 from rlpost.ops import clip_gradients, gather_logprobs, padding_attention, response_token_mask
+from rlpost.repro import frozen_reference_copy
 
 logger = logging.getLogger(__name__)
 

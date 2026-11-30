@@ -6,7 +6,9 @@ startup, before the first step. A resumed run calls it once and then
 replaces that state with the checkpoint.
 
 The checkpoint holds the models, the optimizer, the step counter, those
-RNG states, and the config. NumPy's RNG state is a string, a list of ints,
+RNG states, and the config. ``frozen_reference_copy`` is the frozen deep
+copy both trainers use as the reference policy. NumPy's RNG state is a
+string, a list of ints,
 and Python numbers. Every other non-tensor value is stored as a list, a
 number, a string, or ``None``, so ``torch.load(..., weights_only=True)``
 can read the file. The write is a temporary file in the same directory
@@ -26,6 +28,7 @@ steps that check resume on CPU live in the tests.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -63,6 +66,19 @@ def seed_everything(seed: int) -> None:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def frozen_reference_copy(policy: nn.Module) -> nn.Module:
+    """Frozen deep copy of the policy as it is right now.
+
+    The training path uses this as the reference. It is not a second
+    random initialization. A resumed run does not call this: the
+    checkpoint already holds the copy from the start of that run.
+    """
+    reference = copy.deepcopy(policy)
+    reference.requires_grad_(False)
+    reference.eval()
+    return reference
 
 
 def config_payload(config: TrainingConfig) -> dict:

@@ -7,7 +7,6 @@ This module provides:
 - Comparable training loop to PPO
 """
 
-import copy
 import json
 import logging
 import os
@@ -689,19 +688,6 @@ class DPORunOutput:
     checkpoint_path: str | None
 
 
-def frozen_reference_copy(policy: Module) -> Module:
-    """Frozen deep copy of the policy as it is right now.
-
-    The training path uses this as π_ref. It is not a second random
-    initialization. A resumed run does not call this: the checkpoint
-    already holds the copy from the start of that run.
-    """
-    reference = copy.deepcopy(policy)
-    reference.requires_grad_(False)
-    reference.eval()
-    return reference
-
-
 def tiny_dpo_config(
     *,
     output_dir: str,
@@ -794,7 +780,7 @@ def run_dpo_training(
         raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
     repro.seed_everything(trainer.config.seed)
     if resume_from is None:
-        trainer.reference_model = frozen_reference_copy(trainer.policy_model)
+        trainer.reference_model = repro.frozen_reference_copy(trainer.policy_model)
     models = {
         "policy": trainer.policy_model,
         "reference": trainer.reference_model,
