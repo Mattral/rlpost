@@ -11,10 +11,10 @@ The repository was formerly [Improving-LLM-Models-with-RLHF-PPO-DPO](https://git
 
 Unit-tested on CPU. No GPU benchmark yet.
 
-Check on 2026-11-19, Python 3.12, torch 2.15.0+cpu, `PYTHONPATH=src`:
+Check on 2026-11-30, Python 3.12, torch 2.15.0+cpu, `PYTHONPATH=src`:
 
 - `pytest --collect-only -q` collects 233 tests. The per-file counts sum to 233.
-- `pytest -q` exits 0 and prints 233 progress marks. `/usr/bin/time` reported 113.03s.
+- `pytest -q` exits 0 and prints 233 progress marks. `/usr/bin/time` reported 108.57s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
 
 Recount after you change tests:
@@ -30,7 +30,7 @@ There is no coverage number in this README. A green coverage run has not been re
 | Path | What it is |
 | --- | --- |
 | `src/rlpost/config.py` | Pydantic configs. `TrainingConfig.toy_mode()` and `from_yaml`. Tested in `tests/test_config.py`. |
-| `src/rlpost/ops.py` | `gather_logprobs`: logits at position `t` score token `t+1`. Shape `[B, T, V]` in, `[B, T-1]` out. `response_token_mask` marks generated response tokens in that layout. |
+| `src/rlpost/ops.py` | `gather_logprobs`: logits at position `t` score token `t+1`. Shape `[B, T, V]` in, `[B, T-1]` out. `response_token_mask` marks generated response tokens in that layout. `clip_gradients` clips when `max_grad_norm` is positive and leaves the gradients alone when it is `0`. |
 | `src/rlpost/ppo_engine.py` | The only PPO implementation: `PPOTrainer`. GAE, a clipped policy loss, a value loss (unclipped unless `value_clip` is set), entropy, and a per-token KL (default `k2`). Losses and advantages use the response-token mask. `train_step` uses `gather_logprobs`. |
 | `src/rlpost/dpo_engine.py` | `DPOTrainer`. `run-dpo --tiny` calls it. |
 | `src/rlpost/sft_engine.py` | Completion-token SFT. `train-sft --tiny` trains `tiny_lm` on CPU. |
@@ -111,7 +111,7 @@ python -m rlpost.cli run-dpo --tiny --steps 2 --output-dir ./outputs/dpo-tiny
 
 `run-dpo --tiny` builds one tiny Llama and freezes a copy of that initial policy as the reference. It tokenizes a fixed list of preference strings and takes `--steps` updates on CPU. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. At step 0 the loss is ln 2, within absolute tolerance `1e-6`, and the margin is 0. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Weights match with `torch.equal`.
 
-`TrainingConfig.toy_mode()` sets the policy and the reference model to `distilgpt2`, the reward model to `prajjwal1/bert-tiny`, the device to `cuda`, and the dataset name to `Anthropic/hh-rlhf`. Those are config defaults. They are not a measured run.
+`TrainingConfig.toy_mode()` sets the policy and the reference model to `distilgpt2`, the dataset name to `Anthropic/hh-rlhf`, and the batch size to 8. Those are stored defaults. They are not a measured run.
 
 ## Install
 
