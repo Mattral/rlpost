@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from rlpost.config import (
     AlignmentConfig,
@@ -338,26 +339,40 @@ class TestConfigYAMLLoading:
     def test_load_toy_yaml(self) -> None:
         """Verify toy.yaml can be loaded from configs directory."""
         toy_yaml_path = Path(__file__).parent.parent / "configs" / "toy.yaml"
-        if toy_yaml_path.exists():
-            config = TrainingConfig.from_yaml(toy_yaml_path)
-            assert config.model.policy_model_id == "distilgpt2"
-            assert config.dataset.batch_size == 8
-            assert config.alignment.kl_estimator == "k2"
-            assert config.alignment.temperature == 1.0
-            assert config.checkpoint_path is None
-            assert config.dataset.dataset_size is None
+        config = TrainingConfig.from_yaml(toy_yaml_path)
+        assert config.model.policy_model_id == "distilgpt2"
+        assert config.dataset.batch_size == 8
+        assert config.alignment.kl_estimator == "k2"
+        assert config.alignment.temperature == 1.0
+        assert config.checkpoint_path is None
+        assert config.dataset.dataset_size is None
 
     def test_load_default_yaml(self) -> None:
         """Verify default.yaml can be loaded from configs directory."""
         default_yaml_path = Path(__file__).parent.parent / "configs" / "default.yaml"
-        if default_yaml_path.exists():
-            config = TrainingConfig.from_yaml(default_yaml_path)
-            assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
-            assert config.optimization.learning_rate == 2e-5
-            assert config.alignment.kl_estimator == "k2"
-            assert config.alignment.temperature == 1.0
-            assert config.checkpoint_path is None
-            assert config.dataset.dataset_size is None
+        config = TrainingConfig.from_yaml(default_yaml_path)
+        assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
+        assert config.optimization.learning_rate == 2e-5
+        assert config.alignment.kl_estimator == "k2"
+        assert config.alignment.temperature == 1.0
+        assert config.checkpoint_path is None
+        assert config.dataset.dataset_size is None
+
+    def test_removed_field_in_yaml_raises(self) -> None:
+        """A removed field is an error. It is not ignored."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "old.yaml"
+            path.write_text("optimization:\n  warmup_ratio: 0.1\n")
+            with pytest.raises(ValidationError, match="warmup_ratio"):
+                TrainingConfig.from_yaml(path)
+
+    def test_typo_in_yaml_names_the_key(self) -> None:
+        """A misspelled field raises, and the error names that key."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "typo.yaml"
+            path.write_text("optimization:\n  max_grad_nrom: 1.0\n")
+            with pytest.raises(ValidationError, match="max_grad_nrom"):
+                TrainingConfig.from_yaml(path)
 
 
 class TestConfigConsistency:

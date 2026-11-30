@@ -27,10 +27,12 @@ class BaseConfig(BaseModel):
     """Abstract base configuration with common settings.
 
     All configuration subclasses inherit from this to ensure consistent
-    model validation, serialization, and reproducibility.
+    model validation, serialization, and reproducibility. An unknown key
+    raises. A removed field or a typo is not dropped.
     """
 
     model_config = {
+        "extra": "forbid",
         "validate_assignment": True,
         "use_enum_values": True,
     }
