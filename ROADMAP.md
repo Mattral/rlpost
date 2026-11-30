@@ -1121,6 +1121,11 @@ Cover:
 - 2026-11-11: S0.11c is done. `train-sft --tiny` and `train-reward --tiny` train on CPU. S0.11d still owns the silent fallbacks and the DataLoader generator.
 - 2026-11-12: The Hugging Face SFT and reward trainers are deleted. `run_sft_training` and `run_reward_training` are the only training code for those methods. `warmup_ratio` is removed. There is no `[train]` extra. S0.11d still owns the silent fallbacks in `dpo_engine.py`. There is no shuffled training DataLoader today. The generator-state item stays for when S0.11e adds a loader.
 - 2026-11-30: S0.11d is done. `max_grad_norm=0` skips clipping. Unread config fields are gone. The tiny loops resume on the Python, NumPy, and torch RNGs the checkpoint already stores. There is no DataLoader generator. `frozen_reference_copy` lives in `repro.py`. S0.11e is still open.
+- 2026-11-30: S0.11e is split into S0.11e-a, S0.11e-b, and S0.11e-c.
+  S0.11e-a is the model and tokenizer load. S0.11e-b is the datasets.
+  S0.11e-c wires both into the four commands and uses the stored PPO
+  reference log-probs. S0.11e-a is done on `feat/S0.11e-a-model-load`.
+  The four `--tiny` commands still do not call the loader.
 
 ### [x] S0.11a DPO batched collation and `run-dpo`
 - Depends on: S0.8.
@@ -1558,28 +1563,145 @@ Cover:
     line. `/usr/bin/time` reported 106.23s. Ruff check and ruff format
     check pass.
 
-### [ ] S0.11e Real model and data path
-- Depends on: S0.11a and S0.11b. Prerequisite for S1.2.
-- `run-dpo` and `run-ppo` accept a Hugging Face model id and a tokenizer.
-  The chat template is applied.
-- A preference loader for DPO and a prompt loader for PPO. Each uses a
-  fixed slice and a fixed split.
-- A CPU test uses a tiny Hugging Face checkpoint, or the tiny_lm stand-in.
-  No GPU run.
+### [x] S0.11e-a Model and tokenizer loading
+- Depends on: S0.11a and S0.11b. Prerequisite for S1.2, with S0.11e-b
+  and S0.11e-c.
+- Branch: `feat/S0.11e-a-model-load`.
+- Load one Hugging Face causal LM and its tokenizer.
+  `ModelConfig.policy_model_id` is the id. `policy_model_revision` is a
+  pinned revision: a 40-character lowercase commit SHA. The loader
+  rejects any other string, including `main`. `ModelConfig.dtype` is
+  `float32`, `float16`, or `bfloat16`, and the loader passes it to
+  `from_pretrained`.
+- Pad and EOS ids come from the tokenizer and the generation config.
+  The EOS is the token the chat template writes at the end of a turn.
+  Qwen2.5-Instruct ends a turn with `<|im_end|>`. The loader checks the
+  rendered template. It does not hardcode that string, and it does not
+  take the first or last entry of `generation_config.eos_token_id`.
+- The chat template builds the prompt ids. The completion mask is the
+  SFT/DPO rule: 0 on that prompt prefix and on padding. The kept
+  targets are `completion_mask[:, 1:]`.
+- Dropout is disabled in the policy. The reference is
+  `frozen_reference_copy` of that policy.
+- Tests build a tiny model with `save_pretrained` into `tmp_path` and a
+  local tokenizer whose `chat_template` is a string. They do not use
+  the network. A download of the real model is `@pytest.mark.slow` and
+  is skipped by default.
 - Notes:
-  - 2026-11-10. Added on PR #30, before merge. Not implemented in this
-    PR. `run-dpo --tiny` still builds `tiny_causal_lm` and reads the
-    fixed string list `TINY_DPO_PAIRS`. It does not load a model id or
-    a dataset split. `run-ppo` still does not train.
+  - 2026-11-10. Added on PR #30, before merge, as one item with the
+    dataset slice. Not implemented in that PR. `run-dpo --tiny` still
+    builds `tiny_causal_lm` and reads `TINY_DPO_PAIRS`. It does not
+    load a model id. The dataset half is S0.11e-b. The command flags
+    are S0.11e-c.
   - 2026-11-11. `PPOTrainer.train_step` puts the policy and the value
-    head in `.train()` and the reference in `.eval()`. `DPOTrainer.train_step`
-    does the same for the policy and the reference. `tiny_causal_lm`
-    sets `attention_dropout` to 0.0 and has no dropout modules, so equal
-    weights still give a PPO ratio of 1, a KL of 0 for k2 and k3, and a
-    DPO loss of ln 2. A real model with dropout will not. The real-model
-    path must disable dropout in the policy (TRL's default for DPO) or
-    those step-0 checks fail. `run-ppo --tiny` and `run-dpo --tiny` still
-    build `tiny_causal_lm` and do not load a model id or a dataset split.
+    head in `.train()` and the reference in `.eval()`.
+    `DPOTrainer.train_step` does the same for the policy and the
+    reference. `tiny_causal_lm` sets `attention_dropout` to 0.0 and has
+    no dropout modules, so equal weights still give a PPO ratio of 1,
+    a KL of 0 for k2 and k3, and a DPO loss of ln 2. A real model with
+    dropout will not. The real-model path must disable dropout in the
+    policy or those step-0 checks fail. `run-ppo --tiny` and
+    `run-dpo --tiny` still build `tiny_causal_lm` and do not load a
+    model id.
+  - 2026-11-30. `frozen_reference_copy` lives in `repro.py`. This item
+    calls it. It does not change `train_step`.
+  - 2026-11-30. `load_policy` is `src/rlpost/hf_load.py`. It reads
+    `policy_model_id`, `policy_model_revision`, and `dtype`. The
+    revision must be 40 lowercase hex characters. `main` and the empty
+    default raise before `from_pretrained`. `dtype` is passed as the
+    `dtype` argument. No second model was loaded. Dropout is
+    disabled first, then the reference is `frozen_reference_copy` of
+    that policy.
+    Pad ids that disagree raise. A missing pad raises. The pad is not
+    set equal to the eos. The turn EOS is the rightmost eos candidate
+    in the chat template's shared suffix. The suffix is the common
+    tail of two completed turns, `alpha` and `beta`. A suffix with no
+    candidate raises. The loader does not hardcode `<|im_end|>`.
+    Llama copies `attention_dropout` onto each attention module at
+    init and reads that float in train mode. Setting `nn.Dropout.p`
+    to 0 does not change it, and writing the config after init does
+    not update the copy. `disable_policy_dropout` zeros the config
+    fields, those module attributes, and `nn.Dropout.p`.
+    The offline tests save a tiny Llama with `attention_dropout` 0.5
+    and a WordLevel tokenizer whose `chat_template` is a string. Two
+    `train()` forwards of that file disagree. After `load_policy` they
+    agree, and the loaded attention dropout is 0. With a nonempty
+    completion mask, `train_token_step` loss is ln 2 within absolute
+    tolerance 1e-6 and the margin is 0. A second load, so that DPO
+    step cannot move the weights, gives a PPO ratio of 1 on the
+    response mask and `kl_divergence` 0.0. Prompt tokens from the
+    chat template are 0 in `completion_mask` and 1 in `attention_mask`.
+    `collate_chat_completions` is not wired into the commands.
+    The download branch in `DPOTrainer.__init__` was still present
+    at this point. The next note deletes it.
+    Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 251 passed.
+    `pytest --collect-only -q` lists per-file counts that sum to 251.
+    `pytest -q` exited 0 and printed 251 progress marks. It did not
+    print its own duration line. `/usr/bin/time` reported 111.83s.
+    Ruff check and ruff format check pass. One test is
+    `@pytest.mark.slow`. The default command does not collect it.
+    That test would download `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775` and check that the
+    turn token is `<|im_end|>`. It was not run. The default suite
+    does not prove that string.
+  - 2026-11-30. The `from_pretrained` branch in `DPOTrainer.__init__`
+    is deleted. That branch used `trust_remote_code=True`, passed no
+    revision, set a missing pad equal to the eos, loaded a second
+    model from `reference_model_id`, and left dropout on. `DPOTrainer`
+    now requires `policy_model`, `reference_model`, and `tokenizer`.
+    `load_policy` is the only `from_pretrained` in `src/`. `PPOTrainer`
+    already required its modules. The SFT engine, the reward engine,
+    and the CLI have no `from_pretrained` and no `trust_remote_code`.
+    The `__main__` block in `dpo_engine.py` that called the download
+    path is deleted.
+    `reference_model_id` is removed from `ModelConfig`, both YAML
+    files, `toy_mode`, `default_config`, and the tiny command configs.
+    The reference is always `frozen_reference_copy` of the policy.
+    `configs/default.yaml` names `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775`. That value is the
+    `sha` field of
+    `https://huggingface.co/api/models/Qwen/Qwen2.5-0.5B-Instruct`,
+    looked up on 2026-11-30. `lastModified` was
+    `2024-09-25T12:32:56.000Z`. `gated` was false. The commands do
+    not call `load_policy` on that id. That wiring is S0.11e-c.
+    `configs/toy.yaml` keeps `policy_model_revision: ""`.
+    `load_policy` rejects that empty string before `from_pretrained`.
+    Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 257 passed.
+    `pytest --collect-only -q` lists per-file counts that sum to 257.
+    `pytest -q` exited 0 and printed 257 progress marks. It did not
+    print its own duration line. `/usr/bin/time` reported 206.96s.
+    Ruff check and ruff format check pass. The slow Qwen test is
+    still not in that count and was not run.
+
+### [ ] S0.11e-b Dataset loading
+- Depends on: S0.11e-a.
+- One preference dataset and one prompt dataset. Each load uses a fixed
+  slice and a fixed split, and records the dataset id, the revision,
+  and the slice.
+- Rows are parsed into prompt, chosen, and rejected. The chat template
+  from S0.11e-a is applied.
+- Notes:
+  - 2026-11-10. `run-dpo --tiny` reads the fixed string list
+    `TINY_DPO_PAIRS`. That list is not a dataset split. `run-ppo`
+    on that date did not train. S0.11b later trained it on
+    `TINY_PPO_PROMPTS`, which is also a fixed string list.
+  - 2026-11-12. There is no shuffled training `DataLoader`. The
+    generator-state note on S0.11d stays for this loader. The tiny
+    loops sample with the Python, NumPy, and torch RNGs the checkpoint
+    already saves.
+  - 2026-11-30. Truncation to `max_length` can cut the completion's
+    EOS token. `collate_chat_completions` currently slices the prompt
+    ids and the full row with `[:max_length]`. This loader must not
+    keep an over-length row by that slice. It drops the row or flags
+    it. A kept row still contains the turn-ending token the chat
+    template wrote.
+
+### [ ] S0.11e-c Wire the loaders into the commands
+- Depends on: S0.11e-a and S0.11e-b.
+- `run-sft`, `train-reward`, `run-dpo`, and `run-ppo` take `--model`
+  and `--dataset` and keep `--tiny`.
+- PPO `train_step` uses the reference log-probs stored on the rollout.
+- Notes:
   - 2026-11-11. Not done here. `PPOTrainer.train_step` forwards the
     frozen reference and gathers log-probs again. `generate_rollout`
     already stores `logprobs_reference` with shape `[B, R]`. `R` is
@@ -1589,9 +1711,9 @@ Cover:
     tokens the KL mean keeps, the stored values and that second
     gather are the same numbers. Use the stored values. The update
     then does one fewer reference forward. `frozen_reference_copy`
-    still lives in `dpo_engine.py` while PPO imports it. Move it to
-    a shared module when `dpo_engine.py` or `ppo_engine.py` is next
-    edited. S0.11d edits `dpo_engine.py`, so that edit is the move.
+    still lived in `dpo_engine.py` when this note was written.
+    S0.11d moved it to `repro.py`. `train_step` still forwards the
+    reference. The stored `[B, R]` log-probs are still unused.
   - 2026-11-12. Not done here. `SFTTrainer` (Hugging Face `Trainer`),
     `sft_training_arguments`, the eval wiring, `load_model_with_lora`,
     `RewardModelTrainer` and `load_reward_model_with_lora`, both
@@ -1614,10 +1736,23 @@ Cover:
     `ModelConfig`, `toy_mode`, `default_config`, and both YAML files.
     Nothing read them. The `[lora]` extra is removed. Nothing imports
     peft. Re-add LoRA only together with code that applies it and a
-    test that only the adapter weights change.
-  - 2026-11-30. `frozen_reference_copy` moved to `repro.py` on S0.11d.
-    `ppo_engine` still binds the name. `train_step` still forwards the
-    reference. The stored `[B, R]` reference log-probs are still unused.
+    test that only the adapter weights change. That is not part of
+    S0.11e-a, S0.11e-b, or S0.11e-c.
+  - 2026-11-30. S0.11e-a deleted the `from_pretrained` branch in
+    `DPOTrainer.__init__`. The trainer requires the policy, the
+    reference, and the tokenizer. `load_policy` is the only
+    `from_pretrained` in `src/`. This item calls `load_policy` and
+    passes those three objects. It does not put a download back on
+    the trainer. `reference_model_id` is gone. The reference passed
+    in is `frozen_reference_copy` of the loaded policy.
+    `configs/default.yaml` already names
+    `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775`. The commands still
+    do not load it. `configs/toy.yaml` still has an empty revision,
+    and `load_policy` rejects that.
+    `missing_eos_penalty` stays a `RolloutGenerator` argument.
+    S0.11d left the decision of whether it becomes a config field to
+    S0.11e. This split does not add the field.
 
 ### [x] S0.9 Delete the orphaned distributed scaffolding
 - Branch: `chore/S0.9-delete-distributed`.
@@ -1824,6 +1959,10 @@ Write `benchmarks/PREREG.md` **before** any GPU run. It fixes:
     the response window. Use it. The KL term is the same number, and
     the update does one fewer reference forward. Not implemented.
     Recorded under S0.11e.
+  - 2026-11-30. S0.11e is split. The model id, the pinned revision, and
+    the chat template are S0.11e-a. The fixed dataset slice is
+    S0.11e-b. Wiring those into the commands, and using the stored
+    reference log-probs, are S0.11e-c.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -1928,3 +2067,6 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-11-19 · S0.11c · Unread LoRA fields and the `[lora]` extra are removed. Re-add LoRA only with code that applies it and a test that only adapter weights change. 233 passed. · d63e243
 - 2026-11-30 · S0.11d · `max_grad_norm=0` skips clipping. `log_to_wandb` is the config field. Unread config fields are removed. Batch order is the Python, NumPy, and torch RNGs the checkpoint already stores. `frozen_reference_copy` lives in `repro.py`. 233 passed. · 32ffc3b, 4369601, 4bfb3d1
 - 2026-11-30 · S0.11d · Unknown config keys raise. `missing_eos_penalty` is only a RolloutGenerator argument and is not settable from config. 235 passed. · b722f02
+- 2026-11-30 · S0.11e · Split into S0.11e-a (model and tokenizer), S0.11e-b (datasets), and S0.11e-c (wire the commands and use the stored PPO reference log-probs). · 96dd5a0
+- 2026-11-30 · S0.11e-a · `load_policy` pins a commit SHA and a dtype, takes pad and the turn-ending EOS from the tokenizer and the generation config, and disables dropout before `frozen_reference_copy`. Step 0 on the tiny saved model is ln 2, ratio 1, and KL 0. 251 passed. The slow Qwen download was not run. · b531e43
+- 2026-11-30 · S0.11e-a · `DPOTrainer` requires the policy, the reference, and the tokenizer. `load_policy` is the only `from_pretrained` in `src/`. `reference_model_id` is removed. `default.yaml` pins `Qwen/Qwen2.5-0.5B-Instruct` at `7ae557604adf67be50417f59c2c2f167def9a775`, the Hub `sha` looked up on 2026-11-30. Over-length dataset rows are S0.11e-b: drop or flag them, do not silently truncate the EOS. 257 passed. · 5e848c3

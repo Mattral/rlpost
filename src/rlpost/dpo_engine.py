@@ -22,7 +22,6 @@ import torch
 import torch.nn.functional as F
 from torch.nn import Module
 from torch.optim import AdamW
-from transformers import AutoModelForCausalLM, AutoTokenizer
 
 try:
     import wandb
@@ -31,7 +30,6 @@ except ImportError:
 
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
-from rlpost.dataset import ToyDatasetLoader
 from rlpost.ops import clip_gradients, gather_logprobs
 
 logger = logging.getLogger(__name__)
@@ -303,69 +301,45 @@ class DPOTrainer:
     log π(y|x) is the sum of completion-token log-probabilities, not the mean.
     Prompt tokens are outside that sum. β is ``AlignmentConfig.dpo_beta``.
 
-    Example:
-        >>> config = TrainingConfig.toy_mode()
-        >>> trainer = DPOTrainer(config)
-        >>> metrics = trainer.train_step(batch)
-        >>> print(f"DPO Loss: {metrics.dpo_loss:.4f}")
+    The constructor does not load a model id. ``load_policy`` is the way to
+    turn ``ModelConfig`` into a policy, a frozen reference, and a tokenizer.
+    Pass those three objects in.
     """
 
     def __init__(
         self,
         config: TrainingConfig,
-        use_toy: bool = False,
-        policy_model: Module | None = None,
-        reference_model: Module | None = None,
-        tokenizer: object | None = None,
+        policy_model: Module,
+        reference_model: Module,
+        tokenizer: object,
     ):
         """Initialize DPO trainer.
 
         Args:
-            config: TrainingConfig with all training settings
-            use_toy: If True, use 1K toy dataset for testing
-            policy_model: Causal LM to train. When omitted, loaded from
-                ``config.model.policy_model_id``.
-            reference_model: Frozen reference. Required when ``policy_model``
-                is passed. When omitted, loaded from
-                ``config.model.reference_model_id``.
-            tokenizer: Tokenizer for ``train_step``. Required for that path
-                when the models are passed in. When the models are loaded
-                here, the tokenizer is loaded with them.
+            config: TrainingConfig with all training settings.
+            policy_model: Causal LM to train.
+            reference_model: Frozen reference. A different module from
+                ``policy_model``. ``load_policy`` builds it with
+                ``frozen_reference_copy``.
+            tokenizer: Tokenizer for ``train_step``.
 
         Raises:
-            ValueError: If only one of the two models is passed, or they are
-                the same module.
+            TypeError: One of the three objects is missing.
+            ValueError: ``policy_model`` and ``reference_model`` are the
+                same module.
         """
-        self.config = config
-        self.use_toy = use_toy
-
-        if (policy_model is None) != (reference_model is None):
-            raise ValueError("Pass both policy_model and reference_model, or neither.")
-        if policy_model is not None and policy_model is reference_model:
+        if policy_model is None or reference_model is None or tokenizer is None:
+            raise TypeError(
+                "DPOTrainer requires policy_model, reference_model, and tokenizer. "
+                "load_policy is the way to build them from a model id."
+            )
+        if policy_model is reference_model:
             raise ValueError("policy_model and reference_model must be different modules.")
 
-        if policy_model is None:
-            self.tokenizer = AutoTokenizer.from_pretrained(
-                config.model.policy_model_id,
-                trust_remote_code=True,
-            )
-            if self.tokenizer.pad_token is None:
-                self.tokenizer.pad_token = self.tokenizer.eos_token
-
-            self.policy_model = AutoModelForCausalLM.from_pretrained(
-                config.model.policy_model_id,
-                device_map="auto",
-                trust_remote_code=True,
-            )
-            self.reference_model = AutoModelForCausalLM.from_pretrained(
-                config.model.reference_model_id,
-                device_map="auto",
-                trust_remote_code=True,
-            )
-        else:
-            self.tokenizer = tokenizer
-            self.policy_model = policy_model
-            self.reference_model = reference_model
+        self.config = config
+        self.tokenizer = tokenizer
+        self.policy_model = policy_model
+        self.reference_model = reference_model
 
         self.reference_model.requires_grad_(False)
         self.reference_model.eval()
@@ -701,8 +675,8 @@ def tiny_dpo_config(
     command actually uses. The learning rate is ``1e-2`` so a few CPU
     steps move the tiny policy. That is not a tuned rate. ``log_to_wandb``
     is false. ``max_seq_length`` is 32, under the tiny Llama's position
-    limit of 64. The policy and reference ids are ``tiny_lm``. Those ids
-    are not loaded.
+    limit of 64. The policy id is ``tiny_lm``. That id is not loaded.
+    The reference is a frozen copy of the policy, not a second model id.
     """
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
@@ -712,7 +686,6 @@ def tiny_dpo_config(
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
     config.model.policy_model_id = "tiny_lm"
-    config.model.reference_model_id = "tiny_lm"
     config.optimization.learning_rate = 1e-2
     config.dataset.batch_size = batch_size
     config.dataset.max_seq_length = 32
@@ -873,26 +846,3 @@ def _atomic_text(path: Path, text: str) -> None:
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
-
-
-if __name__ == "__main__":
-    """Quick test of DPO trainer."""
-    config = TrainingConfig.toy_mode()
-
-    trainer = DPOTrainer(config, use_toy=True)
-
-    # Load toy dataset
-    pairs = ToyDatasetLoader.load()
-
-    # Train for a few steps
-    for i, pair in enumerate(pairs[:5]):
-        batch = {
-            "prompt": pair.prompt,
-            "chosen": pair.chosen,
-            "rejected": pair.rejected,
-        }
-        metrics = trainer.train_step(batch)
-        print(f"Step {i + 1}: DPO Loss={metrics.dpo_loss:.4f}, Accuracy={metrics.accuracy:.4f}")
-
-    # Save model
-    trainer.save_model("output/dpo_toy_checkpoint")

@@ -4,8 +4,9 @@ checkpoint_path: null
 log_to_wandb: true
 
 model:
-  policy_model_id: meta-llama/Llama-2-7b
-  reference_model_id: meta-llama/Llama-2-7b
+  policy_model_id: Qwen/Qwen2.5-0.5B-Instruct
+  policy_model_revision: 7ae557604adf67be50417f59c2c2f167def9a775
+  dtype: float32
 
 optimization:
   learning_rate: 2e-5

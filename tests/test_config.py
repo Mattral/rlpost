@@ -31,16 +31,18 @@ class TestModelConfig:
         """Verify default ModelConfig can be instantiated."""
         config = ModelConfig()
         assert config.policy_model_id == "gpt2"
-        assert config.reference_model_id == "gpt2"
+        assert config.policy_model_revision == ""
+        assert not hasattr(config, "reference_model_id")
 
     def test_custom_model_config(self) -> None:
         """Verify custom ModelConfig values are set correctly."""
-        config = ModelConfig(
-            policy_model_id="meta-llama/Llama-2-7b",
-            reference_model_id="meta-llama/Llama-2-7b",
-        )
-        assert config.policy_model_id == "meta-llama/Llama-2-7b"
-        assert config.reference_model_id == "meta-llama/Llama-2-7b"
+        config = ModelConfig(policy_model_id="example/model")
+        assert config.policy_model_id == "example/model"
+
+    def test_reference_model_id_is_rejected(self) -> None:
+        """The reference is a frozen copy. A second model id is not a field."""
+        with pytest.raises(ValidationError, match="reference_model_id"):
+            ModelConfig(policy_model_id="gpt2", reference_model_id="gpt2")
 
     def test_model_config_json_serialization(self) -> None:
         """Verify ModelConfig can be serialized and deserialized as JSON."""
@@ -51,6 +53,17 @@ class TestModelConfig:
         config2 = ModelConfig.from_json_str(json_str)
 
         assert config2.policy_model_id == "gpt2-medium"
+
+    def test_revision_and_dtype_defaults(self) -> None:
+        """The pin is empty until a loader is given a commit SHA."""
+        config = ModelConfig()
+        assert config.policy_model_revision == ""
+        assert config.dtype == "float32"
+
+    def test_dtype_rejects_an_unknown_name(self) -> None:
+        """dtype is the name load_policy passes to from_pretrained."""
+        with pytest.raises(ValidationError):
+            ModelConfig(dtype="float64")
 
 
 class TestOptimizationConfig:
@@ -263,14 +276,18 @@ class TestTrainingConfig:
         """Verify toy configuration uses small models."""
         config = TrainingConfig.toy_mode()
         assert config.model.policy_model_id == "distilgpt2"
-        assert config.model.reference_model_id == "distilgpt2"
+        assert not hasattr(config.model, "reference_model_id")
+        assert config.model.policy_model_revision == ""
+        assert config.model.dtype == "float32"
         assert config.dataset.batch_size == 8
         assert config.dataset.dataset_name == "Anthropic/hh-rlhf"
 
     def test_default_config(self) -> None:
         """Verify default_config model id and output directory."""
         config = TrainingConfig.default_config()
-        assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
+        assert config.model.policy_model_id == "Qwen/Qwen2.5-0.5B-Instruct"
+        assert config.model.policy_model_revision == "7ae557604adf67be50417f59c2c2f167def9a775"
+        assert config.model.dtype == "float32"
         assert config.output_dir == "./outputs/rlpost_default_run"
 
     def test_config_yaml_loading(self) -> None:
@@ -341,6 +358,8 @@ class TestConfigYAMLLoading:
         toy_yaml_path = Path(__file__).parent.parent / "configs" / "toy.yaml"
         config = TrainingConfig.from_yaml(toy_yaml_path)
         assert config.model.policy_model_id == "distilgpt2"
+        assert config.model.policy_model_revision == ""
+        assert config.model.dtype == "float32"
         assert config.dataset.batch_size == 8
         assert config.alignment.kl_estimator == "k2"
         assert config.alignment.temperature == 1.0
@@ -351,12 +370,22 @@ class TestConfigYAMLLoading:
         """Verify default.yaml can be loaded from configs directory."""
         default_yaml_path = Path(__file__).parent.parent / "configs" / "default.yaml"
         config = TrainingConfig.from_yaml(default_yaml_path)
-        assert config.model.policy_model_id == "meta-llama/Llama-2-7b"
+        assert config.model.policy_model_id == "Qwen/Qwen2.5-0.5B-Instruct"
+        assert config.model.policy_model_revision == "7ae557604adf67be50417f59c2c2f167def9a775"
+        assert config.model.dtype == "float32"
         assert config.optimization.learning_rate == 2e-5
         assert config.alignment.kl_estimator == "k2"
         assert config.alignment.temperature == 1.0
         assert config.checkpoint_path is None
         assert config.dataset.dataset_size is None
+
+    def test_reference_model_id_in_yaml_raises(self) -> None:
+        """A second model id is not stored. The reference is a frozen copy."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "old.yaml"
+            path.write_text("model:\n  reference_model_id: gpt2\n")
+            with pytest.raises(ValidationError, match="reference_model_id"):
+                TrainingConfig.from_yaml(path)
 
     def test_removed_field_in_yaml_raises(self) -> None:
         """A removed field is an error. It is not ignored."""
