@@ -358,6 +358,7 @@ def run_ppo(
         optimizer = AdamW(
             list(policy.parameters()) + list(value.parameters()),
             lr=train_config.optimization.learning_rate,
+            weight_decay=train_config.optimization.weight_decay,
         )
         trainer = PPOTrainer(
             train_config,

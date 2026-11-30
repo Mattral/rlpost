@@ -25,10 +25,15 @@ from torch.nn import Module
 from torch.optim import AdamW
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+try:
+    import wandb
+except ImportError:
+    wandb = None
+
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
 from rlpost.dataset import ToyDatasetLoader
-from rlpost.ops import gather_logprobs
+from rlpost.ops import clip_gradients, gather_logprobs
 
 logger = logging.getLogger(__name__)
 
@@ -370,6 +375,7 @@ class DPOTrainer:
         self.optimizer = AdamW(
             self.policy_model.parameters(),
             lr=config.optimization.learning_rate,
+            weight_decay=config.optimization.weight_decay,
         )
 
         self.beta = config.alignment.dpo_beta
@@ -613,29 +619,21 @@ class DPOTrainer:
 
         self.optimizer.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(
-            self.policy_model.parameters(),
-            self.config.optimization.max_grad_norm or 1.0,
-        )
+        clip_gradients(self.policy_model.parameters(), self.config.optimization.max_grad_norm)
         self.optimizer.step()
 
         self.step_count += 1
 
-        if getattr(self.config, "log_to_wandb", True):
-            try:
-                import wandb
-
-                wandb.log(
-                    {
-                        "dpo/loss": metrics.dpo_loss,
-                        "dpo/policy_diff_mean": metrics.policy_diff_mean,
-                        "dpo/margin_mean": metrics.margin_mean,
-                        "dpo/accuracy": metrics.accuracy,
-                        "dpo/global_step": self.step_count,
-                    }
-                )
-            except ImportError:
-                pass
+        if self.config.log_to_wandb and wandb is not None:
+            wandb.log(
+                {
+                    "dpo/loss": metrics.dpo_loss,
+                    "dpo/policy_diff_mean": metrics.policy_diff_mean,
+                    "dpo/margin_mean": metrics.margin_mean,
+                    "dpo/accuracy": metrics.accuracy,
+                    "dpo/global_step": self.step_count,
+                }
+            )
 
         return metrics
 
@@ -651,9 +649,9 @@ class DPOTrainer:
 
 
 # Short preference texts for ``run-dpo --tiny``. Lengths differ so the
-# collator right-pads. This is not a DataLoader. S0.11d stores a DataLoader
-# generator. This list is fixed, and each step picks rows with the RNGs
-# the checkpoint already saves.
+# collator right-pads. This is not a DataLoader. The list is fixed, and
+# each step picks rows with the Python, NumPy, and torch RNGs the
+# checkpoint already saves. There is no separate torch.Generator.
 TINY_DPO_PAIRS: tuple[dict[str, str], ...] = (
     {"prompt": "Q: hi", "chosen": "yes", "rejected": "no"},
     {

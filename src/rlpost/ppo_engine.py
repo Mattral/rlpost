@@ -141,7 +141,7 @@ from rlpost.config import (
     TrainingConfig,
 )
 from rlpost.dpo_engine import frozen_reference_copy
-from rlpost.ops import gather_logprobs, padding_attention, response_token_mask
+from rlpost.ops import clip_gradients, gather_logprobs, padding_attention, response_token_mask
 
 logger = logging.getLogger(__name__)
 
@@ -922,10 +922,8 @@ class PPOTrainer:
         # Backward pass
         self.optimizer.zero_grad()
         total_loss.backward()
-        torch.nn.utils.clip_grad_norm_(
-            self.policy_model.parameters(), self.opt_config.max_grad_norm
-        )
-        torch.nn.utils.clip_grad_norm_(self.value_model.parameters(), self.opt_config.max_grad_norm)
+        clip_gradients(self.policy_model.parameters(), self.opt_config.max_grad_norm)
+        clip_gradients(self.value_model.parameters(), self.opt_config.max_grad_norm)
         self.optimizer.step()
 
         # Means are over response actions, not the padded token tensor.

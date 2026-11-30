@@ -29,6 +29,7 @@ from torch.optim import AdamW
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
 from rlpost.dpo_engine import collate_completions
+from rlpost.ops import clip_gradients
 
 
 def completion_cross_entropy(
@@ -280,7 +281,7 @@ def run_sft_training(
         value = float(loss.detach())
         optimizer.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), clip)
+        clip_gradients(model.parameters(), clip)
         optimizer.step()
         step += 1
         losses.append(value)

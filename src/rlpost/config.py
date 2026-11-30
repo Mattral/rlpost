@@ -151,7 +151,7 @@ class OptimizationConfig(BaseConfig):
         learning_rate: Peak learning rate for policy training.
         weight_decay: L2 regularization coefficient.
         gradient_accumulation_steps: Number of batches to accumulate before backward pass.
-        max_grad_norm: Gradient clipping threshold (L2 norm).
+        max_grad_norm: L2 gradient clip. 0 skips clipping. Must be >= 0.
         lr_scheduler_type: Learning rate schedule ('linear', 'cosine', 'constant').
         num_train_epochs: Number of complete passes through training dataset.
         mixed_precision: Mixed precision training mode ('bf16', 'fp16', or 'no').
@@ -179,8 +179,12 @@ class OptimizationConfig(BaseConfig):
     )
     max_grad_norm: float = Field(
         default=1.0,
-        gt=0.0,
-        description="Gradient clipping threshold (L2 norm)",
+        ge=0.0,
+        description=(
+            "L2 gradient clip threshold. 0 skips clipping. "
+            "clip_grad_norm_ with 0 would zero the gradients, so the trainers do not call it. "
+            "Must be >= 0."
+        ),
     )
     lr_scheduler_type: Literal["linear", "cosine", "constant"] = Field(
         default="linear",
