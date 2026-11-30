@@ -1124,8 +1124,8 @@ Cover:
 - 2026-11-30: S0.11e is split into S0.11e-a, S0.11e-b, and S0.11e-c.
   S0.11e-a is the model and tokenizer load. S0.11e-b is the datasets.
   S0.11e-c wires both into the four commands and uses the stored PPO
-  reference log-probs. S0.11e-a is in progress on
-  `feat/S0.11e-a-model-load`.
+  reference log-probs. S0.11e-a is done on `feat/S0.11e-a-model-load`.
+  The four `--tiny` commands still do not call the loader.
 
 ### [x] S0.11a DPO batched collation and `run-dpo`
 - Depends on: S0.8.
@@ -1563,7 +1563,7 @@ Cover:
     line. `/usr/bin/time` reported 106.23s. Ruff check and ruff format
     check pass.
 
-### [~] S0.11e-a Model and tokenizer loading
+### [x] S0.11e-a Model and tokenizer loading
 - Depends on: S0.11a and S0.11b. Prerequisite for S1.2, with S0.11e-b
   and S0.11e-c.
 - Branch: `feat/S0.11e-a-model-load`.
@@ -1605,6 +1605,45 @@ Cover:
     model id.
   - 2026-11-30. `frozen_reference_copy` lives in `repro.py`. This item
     calls it. It does not change `train_step`.
+  - 2026-11-30. `load_policy` is `src/rlpost/hf_load.py`. It reads
+    `policy_model_id`, `policy_model_revision`, and `dtype`. The
+    revision must be 40 lowercase hex characters. `main` and the empty
+    default raise before `from_pretrained`. `dtype` is passed as the
+    `dtype` argument. `reference_model_id` is not read. Dropout is
+    disabled first, then the reference is `frozen_reference_copy` of
+    that policy.
+    Pad ids that disagree raise. A missing pad raises. The pad is not
+    set equal to the eos. The turn EOS is the rightmost eos candidate
+    in the chat template's shared suffix. The suffix is the common
+    tail of two completed turns, `alpha` and `beta`. A suffix with no
+    candidate raises. The loader does not hardcode `<|im_end|>`.
+    Llama copies `attention_dropout` onto each attention module at
+    init and reads that float in train mode. Setting `nn.Dropout.p`
+    to 0 does not change it, and writing the config after init does
+    not update the copy. `disable_policy_dropout` zeros the config
+    fields, those module attributes, and `nn.Dropout.p`.
+    The offline tests save a tiny Llama with `attention_dropout` 0.5
+    and a WordLevel tokenizer whose `chat_template` is a string. Two
+    `train()` forwards of that file disagree. After `load_policy` they
+    agree, and the loaded attention dropout is 0. With a nonempty
+    completion mask, `train_token_step` loss is ln 2 within absolute
+    tolerance 1e-6 and the margin is 0. A second load, so that DPO
+    step cannot move the weights, gives a PPO ratio of 1 on the
+    response mask and `kl_divergence` 0.0. Prompt tokens from the
+    chat template are 0 in `completion_mask` and 1 in `attention_mask`.
+    `collate_chat_completions` is not wired into the commands.
+    `DPOTrainer.__init__` still downloads when no module is passed.
+    That path is S0.11e-c.
+    Pytest on 2026-11-30, `.venv`, torch 2.15.0+cpu: 251 passed.
+    `pytest --collect-only -q` lists per-file counts that sum to 251.
+    `pytest -q` exited 0 and printed 251 progress marks. It did not
+    print its own duration line. `/usr/bin/time` reported 111.83s.
+    Ruff check and ruff format check pass. One test is
+    `@pytest.mark.slow`. The default command does not collect it.
+    That test would download `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775` and check that the
+    turn token is `<|im_end|>`. It was not run. The default suite
+    does not prove that string.
 
 ### [ ] S0.11e-b Dataset loading
 - Depends on: S0.11e-a.
@@ -1987,3 +2026,5 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-11-19 · S0.11c · Unread LoRA fields and the `[lora]` extra are removed. Re-add LoRA only with code that applies it and a test that only adapter weights change. 233 passed. · d63e243
 - 2026-11-30 · S0.11d · `max_grad_norm=0` skips clipping. `log_to_wandb` is the config field. Unread config fields are removed. Batch order is the Python, NumPy, and torch RNGs the checkpoint already stores. `frozen_reference_copy` lives in `repro.py`. 233 passed. · 32ffc3b, 4369601, 4bfb3d1
 - 2026-11-30 · S0.11d · Unknown config keys raise. `missing_eos_penalty` is only a RolloutGenerator argument and is not settable from config. 235 passed. · b722f02
+- 2026-11-30 · S0.11e · Split into S0.11e-a (model and tokenizer), S0.11e-b (datasets), and S0.11e-c (wire the commands and use the stored PPO reference log-probs). · 96dd5a0
+- 2026-11-30 · S0.11e-a · `load_policy` pins a commit SHA and a dtype, takes pad and the turn-ending EOS from the tokenizer and the generation config, and disables dropout before `frozen_reference_copy`. Step 0 on the tiny saved model is ln 2, ratio 1, and KL 0. 251 passed. The slow Qwen download was not run. · b531e43

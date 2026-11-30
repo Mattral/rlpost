@@ -2,7 +2,7 @@
 
 This note is not a measured result. The module-by-module map, with tensor shapes and test status, is [CODE_MAP.md](../CODE_MAP.md).
 
-`train.py` exits with status 2. S0.4 removed `DistributedPPOEngine`. The PPO update is `PPOTrainer` in `src/rlpost/ppo_engine.py`. The four `--tiny` commands train on CPU. A Hugging Face model id is [S0.11e](../../ROADMAP.md#s011e-real-model-and-data-path).
+`train.py` exits with status 2. S0.4 removed `DistributedPPOEngine`. The PPO update is `PPOTrainer` in `src/rlpost/ppo_engine.py`. The four `--tiny` commands train on CPU. A Hugging Face model id is [S0.11e-a](../../ROADMAP.md#s011e-a-model-and-tokenizer-loading). The four commands still train with `--tiny` and do not call that loader.
 
 What the remaining code does:
 

@@ -13,9 +13,10 @@ Unit-tested on CPU. No GPU benchmark yet.
 
 Check on 2026-11-30, Python 3.12, torch 2.15.0+cpu, `PYTHONPATH=src`:
 
-- `pytest --collect-only -q` collects 235 tests. The per-file counts sum to 235.
-- `pytest -q` exits 0 and prints 235 progress marks. `/usr/bin/time` reported 106.23s.
+- `pytest --collect-only -q` collects 251 tests. The per-file counts sum to 251.
+- `pytest -q` exits 0 and prints 251 progress marks. `/usr/bin/time` reported 111.83s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
+- One `@pytest.mark.slow` test is not in that count. The default command does not collect it, and it was not run.
 
 Recount after you change tests:
 
@@ -30,6 +31,7 @@ There is no coverage number in this README. A green coverage run has not been re
 | Path | What it is |
 | --- | --- |
 | `src/rlpost/config.py` | Pydantic configs. `TrainingConfig.toy_mode()` and `from_yaml`. Tested in `tests/test_config.py`. |
+| `src/rlpost/hf_load.py` | `load_policy`: a pinned causal LM, chat-template prompt ids, dropout off, and a frozen reference copy. Offline tests in `tests/test_hf_load.py`. The commands do not call it yet. |
 | `src/rlpost/ops.py` | `gather_logprobs`: logits at position `t` score token `t+1`. Shape `[B, T, V]` in, `[B, T-1]` out. `response_token_mask` marks generated response tokens in that layout. `clip_gradients` clips when `max_grad_norm` is positive and leaves the gradients alone when it is `0`. |
 | `src/rlpost/ppo_engine.py` | The only PPO implementation: `PPOTrainer`. GAE, a clipped policy loss, a value loss (unclipped unless `value_clip` is set), entropy, and a per-token KL (default `k2`). Losses and advantages use the response-token mask. `train_step` uses `gather_logprobs`. |
 | `src/rlpost/dpo_engine.py` | `DPOTrainer`. `run-dpo --tiny` calls it. |
