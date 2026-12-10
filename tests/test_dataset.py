@@ -74,11 +74,14 @@ _RUN_KEYS = {
     "dataset_name",
     "dataset_revision",
     "dataset_split",
+    "empty_completion",
     "held_out_rows",
     "held_out_size",
+    "identical",
     "max_seq_length",
     "mismatched_prefix",
     "over_length",
+    "rows_examined",
     "rows_seen",
     "seed",
     "slice_size",
@@ -216,7 +219,7 @@ def test_parse_hh_transcript_rejects_a_bad_shape() -> None:
 
 
 def test_drop_reasons_are_counted_once() -> None:
-    """A mismatch is not an over-length row. An unparsed row is not a mismatch."""
+    """Each failed row is one counter. The others stay at zero."""
     tokenizer = _tokenizer()
     mismatch = {
         "chosen": _hh([("Human", "hi"), ("Assistant", "yes")]),
@@ -224,21 +227,129 @@ def test_drop_reasons_are_counted_once() -> None:
     }
     unparsed = {"chosen": "hello", "rejected": _hh([("Human", "hi"), ("Assistant", "yes")])}
     too_long = _pair("hi", "yes extra", "no")
+    identical = _pair("hi", "yes", "yes")
+    blank = _pair("hi", "", "no")
+    whitespace = _pair("hi", "yes", "   ")
+    both_blank = _pair("hi", "", "")
+    names = ("unparsed", "mismatched_prefix", "empty_completion", "identical", "over_length")
     cases = [
-        ([mismatch], "mismatched_prefix=1", "over_length=0", "unparsed=0"),
-        ([unparsed], "unparsed=1", "mismatched_prefix=0", "over_length=0"),
-        ([too_long], "over_length=1", "unparsed=0", "mismatched_prefix=0"),
+        ([mismatch], "mismatched_prefix"),
+        ([unparsed], "unparsed"),
+        ([too_long], "over_length"),
+        ([identical], "identical"),
+        ([blank], "empty_completion"),
+        ([whitespace], "empty_completion"),
+        ([both_blank], "empty_completion"),
     ]
-    for rows, *needles in cases:
+    for rows, hit_name in cases:
         with pytest.raises(ValueError, match="slice_size") as caught:
             _load(rows, tokenizer, max_seq_length=1)
         message = str(caught.value)
-        for needle in needles:
-            assert needle in message
+        assert f"{hit_name}=1" in message
+        for name in names:
+            if name != hit_name:
+                assert f"{name}=0" in message
+        assert "rows_examined=1" in message
+        assert "rows_seen=1" in message
+
+
+def test_identical_completions_are_dropped() -> None:
+    """Equal final assistant turns are counted and left out of both sets.
+
+    Seed 0 of three indexes is [0, 2, 1]. Index 0 is the equal pair.
+    ``yes`` and ``yes `` differ, so that row is kept and its text is not stripped.
+    """
+    tokenizer = _tokenizer()
+    rows = [
+        _pair("same", "yes", "yes"),
+        _pair("other", "yes", "no"),
+        _pair("spaced", "yes", "yes "),
+    ]
+    loaded = _load(rows, tokenizer, slice_size=1, held_out_size=1, seed=0)
+    assert loaded.identical == 1
+    assert loaded.empty_completion == 0
+    assert loaded.unparsed == 0
+    assert loaded.mismatched_prefix == 0
+    assert loaded.over_length == 0
+    assert loaded.rows_seen == 3
+    assert loaded.rows_examined == 3
+    assert [row.prompt[0][1] for row in loaded.train] == ["spaced"]
+    assert [row.prompt[0][1] for row in loaded.held_out] == ["other"]
+    spaced = loaded.train[0]
+    assert spaced.chosen == "yes"
+    assert spaced.rejected == "yes "
+    assert "same" not in [row.prompt[0][1] for row in (*loaded.train, *loaded.held_out)]
+
+
+def test_empty_or_whitespace_completions_are_dropped() -> None:
+    """A blank or whitespace-only completion is empty_completion, once.
+
+    Seed 0 of five indexes is [2, 1, 0, 4, 3]. The first three are blank.
+    A pair that is blank on both sides is not also identical.
+    """
+    tokenizer = _tokenizer()
+    rows = [
+        _pair("spaces", "   ", "   "),
+        _pair("newline", "yes", " \n"),
+        _pair("empty", "", "no"),
+        _pair("beta", "yes", "no"),
+        _pair("alpha", "yes", "no"),
+    ]
+    loaded = _load(rows, tokenizer, slice_size=1, held_out_size=1, seed=0)
+    assert loaded.empty_completion == 3
+    assert loaded.identical == 0
+    assert loaded.unparsed == 0
+    assert loaded.mismatched_prefix == 0
+    assert loaded.over_length == 0
+    assert loaded.rows_seen == 5
+    assert loaded.rows_examined == 5
+    assert [row.prompt[0][1] for row in loaded.train] == ["alpha"]
+    assert [row.prompt[0][1] for row in loaded.held_out] == ["beta"]
+    kept = {row.prompt[0][1] for row in (*loaded.train, *loaded.held_out)}
+    assert kept.isdisjoint({"spaces", "newline", "empty"})
+
+
+def test_rows_past_a_full_slice_are_not_tokenized(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rows after both sets are full never reach the chat template.
+
+    Seed 0 of six indexes is [4, 2, 1, 0, 5, 3]. slice 1 and held-out 1
+    examine indexes 4 and 2. The call count is the check: a fitting row
+    calls ``apply_chat_template`` three times, and the poison row would
+    add calls if it were measured. The same seed draws the same rows.
+    """
+    tokenizer = _tokenizer()
+    poison = " ".join(["word"] * 40)
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(6)]
+    rows[0] = _pair("poison", poison, "no")
+    rows[5] = {"chosen": "hello", "rejected": "hello"}
+    calls = {"n": 0}
+    original = tokenizer.apply_chat_template
+
+    def wrapped(*args: object, **kwargs: object) -> object:
+        calls["n"] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(tokenizer, "apply_chat_template", wrapped)
+    loaded = _load(rows, tokenizer, slice_size=1, held_out_size=1, seed=0)
+    assert calls["n"] == 6
+    assert loaded.rows_examined == 2
+    assert loaded.rows_seen == 6
+    assert loaded.over_length == 0
+    assert loaded.unparsed == 0
+    assert [row.prompt[0][1] for row in loaded.train] == ["p4"]
+    assert [row.prompt[0][1] for row in loaded.held_out] == ["p2"]
+    assert poison not in [row.chosen for row in (*loaded.train, *loaded.held_out)]
+
+    calls["n"] = 0
+    again = _load(rows, tokenizer, slice_size=1, held_out_size=1, seed=0)
+    assert again.train == loaded.train
+    assert again.held_out == loaded.held_out
+    assert again.rows_examined == loaded.rows_examined
+    assert calls["n"] == 6
 
 
 def test_mixed_rows_keep_the_shared_prefix_and_the_prompt_view() -> None:
-    """Multi-turn, identical, mismatch, unparsed, and over-length rows in one load."""
+    """Multi-turn, mismatch, unparsed, and over-length rows in one load."""
     tokenizer = _tokenizer()
     multi_chosen = "final-yes"
     multi_rejected = "final-no"
@@ -260,7 +371,7 @@ def test_mixed_rows_keep_the_shared_prefix_and_the_prompt_view() -> None:
             ]
         ),
     }
-    identical = _pair("hello", "yes", "yes")
+    third = _pair("beta", "yes", "no")
     short = _pair("hi", "yes", "no")
     mismatch = {
         "chosen": _hh([("Human", "hi"), ("Assistant", "yes")]),
@@ -269,7 +380,7 @@ def test_mixed_rows_keep_the_shared_prefix_and_the_prompt_view() -> None:
     unparsed = {"chosen": "hello", "rejected": short["rejected"]}
     long_completion = " ".join(["word"] * 40)
     over = _pair("long", long_completion, "no")
-    rows = [multi, identical, short, mismatch, unparsed, over]
+    rows = [multi, third, short, mismatch, unparsed, over]
 
     multi_ids = chat_completion_ids(
         tokenizer,
@@ -290,17 +401,22 @@ def test_mixed_rows_keep_the_shared_prefix_and_the_prompt_view() -> None:
     max_length = len(multi_ids)
     assert long_ids[:max_length][-1] != _TURN_ID
 
+    # Seed 1 shuffles six indexes to [2, 3, 5, 0, 4, 1]. The last index is a
+    # keeper, so the walk examines every row before both sets are full.
     loaded = _load(
         rows,
         tokenizer,
         slice_size=2,
         held_out_size=1,
         max_seq_length=max_length,
-        seed=0,
+        seed=1,
     )
     assert loaded.rows_seen == 6
+    assert loaded.rows_examined == 6
     assert loaded.unparsed == 1
     assert loaded.mismatched_prefix == 1
+    assert loaded.empty_completion == 0
+    assert loaded.identical == 0
     assert loaded.over_length == 1
     assert len(loaded.train) == 2
     assert len(loaded.held_out) == 1
@@ -340,10 +456,8 @@ def test_mixed_rows_keep_the_shared_prefix_and_the_prompt_view() -> None:
     ]
     with pytest.raises(ValueError, match="held_out"):
         loaded.prompts("test")
-
-    identical_row = next(row for row in kept if row.prompt == (("user", "hello"),))
-    assert identical_row.chosen == "yes"
-    assert identical_row.rejected == "yes"
+    assert [row.prompt[0][1] for row in loaded.train] == ["hi", "q1"]
+    assert loaded.held_out[0].prompt[0][1] == "beta"
 
 
 def test_over_length_rows_are_dropped_without_truncation() -> None:
@@ -375,6 +489,10 @@ def test_over_length_rows_are_dropped_without_truncation() -> None:
     assert dropped.over_length == 1
     assert dropped.unparsed == 0
     assert dropped.mismatched_prefix == 0
+    assert dropped.empty_completion == 0
+    assert dropped.identical == 0
+    assert dropped.rows_seen == 3
+    assert dropped.rows_examined == 3
     assert dropped.max_seq_length == max_length
     kept = (*dropped.train, *dropped.held_out)
     assert long_completion not in [row.chosen for row in kept]
@@ -403,9 +521,15 @@ def test_over_length_rows_are_dropped_without_truncation() -> None:
         seed=0,
     )
     assert kept_long.over_length == 0
+    assert kept_long.empty_completion == 0
+    assert kept_long.identical == 0
     assert kept_long.max_seq_length == len(long_ids)
-    # Seed 0 shuffles the three kept rows to [0, 2, 1]. The draw keeps index 2.
-    assert long_completion in [row.chosen for row in (*kept_long.train, *kept_long.held_out)]
+    # Seed 0 shuffles all three indexes to [0, 2, 1]. Both sets fill on the
+    # second row, so index 1 is not examined.
+    assert kept_long.rows_examined == 2
+    drawn = (*kept_long.train, *kept_long.held_out)
+    assert long_completion in [row.chosen for row in drawn]
+    assert "beta" not in [row.prompt[0][1] for row in drawn]
 
 
 def test_slice_size_is_the_train_length() -> None:
@@ -414,10 +538,13 @@ def test_slice_size_is_the_train_length() -> None:
     rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
     loaded = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=0)
     assert loaded.slice_size == 3
+    assert loaded.rows_seen == 8
+    assert loaded.rows_examined == 5
     assert [row.prompt[0][1] for row in loaded.train] == ["p4", "p1", "p5"]
     smaller = _load(rows, tokenizer, slice_size=2, held_out_size=2, seed=0)
     assert [row.prompt[0][1] for row in smaller.train] == ["p4", "p1"]
     assert len(smaller.train) == 2
+    assert smaller.rows_examined == 4
 
 
 def test_held_out_size_is_the_held_out_length() -> None:
@@ -432,6 +559,7 @@ def test_held_out_size_is_the_held_out_length() -> None:
     assert train.isdisjoint(held)
     smaller = _load(rows, tokenizer, slice_size=3, held_out_size=1, seed=0)
     assert [row.prompt[0][1] for row in smaller.held_out] == ["p2"]
+    assert smaller.rows_examined == 4
 
 
 def test_seed_changes_the_draw_and_leaves_global_rngs() -> None:
@@ -450,8 +578,10 @@ def test_seed_changes_the_draw_and_leaves_global_rngs() -> None:
     other = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=1)
     assert [row.prompt[0][1] for row in first.train] == ["p4", "p1", "p5"]
     assert [row.prompt[0][1] for row in first.held_out] == ["p2", "p0"]
-    assert [row.prompt for row in again.train] == [row.prompt for row in first.train]
-    assert [row.prompt for row in again.held_out] == [row.prompt for row in first.held_out]
+    assert again.train == first.train
+    assert again.held_out == first.held_out
+    assert again.rows_examined == first.rows_examined == 5
+    assert first.rows_seen == 8
     assert [row.prompt[0][1] for row in other.train] == ["p3", "p6", "p1"]
     assert [row.prompt[0][1] for row in other.held_out] == ["p5", "p7"]
     assert first.seed == 0
@@ -466,7 +596,7 @@ def test_seed_changes_the_draw_and_leaves_global_rngs() -> None:
 
 
 def test_not_enough_kept_rows_names_the_sizes() -> None:
-    """The shuffle does not run when the two sizes do not fit in the kept rows."""
+    """A full walk that still cannot fill both sets names every counter."""
     tokenizer = _tokenizer()
     rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
     with pytest.raises(ValueError, match="slice_size") as caught:
@@ -474,10 +604,14 @@ def test_not_enough_kept_rows_names_the_sizes() -> None:
     message = str(caught.value)
     assert "slice_size 7" in message
     assert "held_out_size 2" in message
-    assert "9" in message
-    assert "8 rows remain" in message
+    assert "is 9" in message
+    assert "8 rows were kept" in message
+    assert "rows_seen=8" in message
+    assert "rows_examined=8" in message
     assert "unparsed=0" in message
     assert "mismatched_prefix=0" in message
+    assert "empty_completion=0" in message
+    assert "identical=0" in message
     assert "over_length=0" in message
 
 
@@ -500,6 +634,7 @@ def test_jsonl_rows_match_an_in_memory_dataset(tmp_path: Path) -> None:
         row.chosen for row in loaded_list.held_out
     ]
     assert loaded_json.rows_seen == 8
+    assert loaded_json.rows_examined == 5
 
 
 def test_missing_columns_name_what_was_found() -> None:
@@ -662,9 +797,14 @@ def test_run_json_records_the_drop_counts(tmp_path: Path) -> None:
     assert payload["held_out_size"] == 1
     assert payload["seed"] == 0
     assert payload["max_seq_length"] == 64
+    # Seed 0 of four indexes is [2, 0, 1, 3]. The mismatch is index 3, past
+    # the two kept rows, so it is not examined and not counted.
     assert payload["rows_seen"] == 4
+    assert payload["rows_examined"] == 3
     assert payload["unparsed"] == 1
-    assert payload["mismatched_prefix"] == 1
+    assert payload["mismatched_prefix"] == 0
+    assert payload["empty_completion"] == 0
+    assert payload["identical"] == 0
     assert payload["over_length"] == 0
     assert payload["train_rows"] == 1
     assert payload["held_out_rows"] == 1

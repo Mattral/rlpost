@@ -14,11 +14,17 @@ split and then draws both sets from it.
 ``helpful-rejection-sampled`` are the preference files. ``red-team-attempts``
 is a different schema and is not requested.
 
-A row is dropped when the two transcripts do not share a prompt prefix,
-when a transcript does not parse, or when the chat template makes the
-prompt or either completion longer than ``max_seq_length``. Those rows
-are counted. They are not truncated: ``collate_chat_completions`` still
-slices to ``max_length``, and that slice can drop the turn token.
+A row is dropped when a transcript does not parse, when the two
+transcripts do not share a prompt prefix, when the chosen or rejected
+completion is empty or whitespace, when those two completions are the
+same text, or when the chat template makes the prompt or either
+completion longer than ``max_seq_length``. A row is only one of those
+counts. Drop counts cover the examined rows only. ``load_preferences``
+shuffles every index with ``random.Random(seed)`` and then parses in
+that order until the train slice and the held-out set are both full.
+Rows after that point are not parsed and are not tokenized. Dropped
+rows are not truncated: ``collate_chat_completions`` still slices to
+``max_length``, and that slice can drop the turn token.
 
 ``load_preferences`` does not build a training ``DataLoader``. The CLI
 does not call it.
@@ -72,6 +78,8 @@ class _Drop(enum.Enum):
 
     UNPARSED = "unparsed"
     MISMATCH = "mismatched_prefix"
+    EMPTY = "empty_completion"
+    IDENTICAL = "identical"
     OVER_LENGTH = "over_length"
 
 
@@ -91,7 +99,8 @@ class PreferenceRow:
     """One kept preference row. Messages are stored, not token ids.
 
     ``prompt`` is every turn except the last assistant turn. ``chosen``
-    and ``rejected`` are that last turn's text. An equal pair is kept.
+    and ``rejected`` are that last turn's text. An equal pair is
+    dropped. So is a completion that is empty or only whitespace.
     """
 
     prompt: tuple[tuple[str, str], ...]
@@ -113,8 +122,10 @@ class PreferenceRow:
 class LoadedPreferences:
     """The train slice, the held-out set, and the drop counts.
 
-    Both sets are carved from ``dataset_split`` after drops. They are
-    disjoint. ``prompts`` is the same rows with the completions removed.
+    Both sets are carved from ``dataset_split``. They are disjoint.
+    ``prompts`` is the same rows with the completions removed.
+    ``rows_seen`` is the length of the frame. ``rows_examined`` is how
+    many rows were parsed. Drop counts cover the examined rows only.
     """
 
     dataset_name: str
@@ -125,8 +136,11 @@ class LoadedPreferences:
     seed: int
     max_seq_length: int
     rows_seen: int
+    rows_examined: int
     unparsed: int
     mismatched_prefix: int
+    empty_completion: int
+    identical: int
     over_length: int
     train: tuple[PreferenceRow, ...]
     held_out: tuple[PreferenceRow, ...]
@@ -239,17 +253,30 @@ def _keep_row(
     tokenizer: PreTrainedTokenizerBase,
     max_length: int,
 ) -> PreferenceRow | _Drop:
-    """Parse one pair. A failed parse is not also a mismatch or an over-length row."""
+    """Parse one pair. A row is only one drop.
+
+    The checks run in order: unparsed, mismatched prefix, empty or
+    whitespace-only completion, identical completions, then over-length.
+    Empty is ``str.strip`` on either completion. Identical is exact
+    ``==`` and is not applied to a blank pair. Kept text is not stripped.
+    Over-length is the check that calls the chat template.
+    """
     chosen_turns = parse_hh_transcript(chosen)
     rejected_turns = parse_hh_transcript(rejected)
     if chosen_turns is None or rejected_turns is None:
         return _Drop.UNPARSED
     if chosen_turns[:-1] != rejected_turns[:-1]:
         return _Drop.MISMATCH
+    chosen_text = chosen_turns[-1][1]
+    rejected_text = rejected_turns[-1][1]
+    if chosen_text.strip() == "" or rejected_text.strip() == "":
+        return _Drop.EMPTY
+    if chosen_text == rejected_text:
+        return _Drop.IDENTICAL
     row = PreferenceRow(
         prompt=chosen_turns[:-1],
-        chosen=chosen_turns[-1][1],
-        rejected=rejected_turns[-1][1],
+        chosen=chosen_text,
+        rejected=rejected_text,
     )
     if _exceeds(tokenizer, row, max_length):
         return _Drop.OVER_LENGTH
@@ -277,23 +304,29 @@ def load_preferences(
     ``config``. When ``rows`` is omitted, ``load_hub_split`` downloads
     ``config.dataset``.
 
-    Drops happen before the shuffle. The shuffle is ``random.Random(seed)``
-    on the kept indexes. It does not reseed the global Python, NumPy, or
-    torch generators, and it does not sort the draw. The first
-    ``slice_size`` indexes are the train slice. The next ``held_out_size``
-    indexes are the held-out set.
+    Every index is shuffled with ``random.Random(seed)`` before any row
+    is parsed. Rows are then parsed in that order until
+    ``slice_size + held_out_size`` rows are kept. Rows after that point
+    are not parsed and are not tokenized. Drop counts cover the examined
+    rows only. ``rows_seen`` is the length of the frame.
+    ``rows_examined`` is how many rows were parsed. The shuffle does not
+    reseed the global Python, NumPy, or torch generators, and it does
+    not sort the draw. The first ``slice_size`` kept rows are the train
+    slice. The next ``held_out_size`` kept rows are the held-out set.
 
     Args:
         config: Reads ``seed`` and the dataset fields named on
             ``DatasetConfig``. ``output_dir`` is not read here.
-        tokenizer: Chat template used to measure each kept candidate.
-            Ids are not stored.
+        tokenizer: Chat template used to measure a row that reaches the
+            length check. Ids are not stored.
         rows: Local ``chosen`` / ``rejected`` rows. ``None`` loads the Hub.
 
     Raises:
         ValueError: The revision is not a SHA, the columns are missing,
-            or ``slice_size + held_out_size`` is larger than the number
-            of rows left after drops.
+            or the walk ends with fewer kept rows than
+            ``slice_size + held_out_size``. The message names both sizes,
+            the kept count, ``rows_seen``, ``rows_examined``, and the
+            five drop counts.
     """
     if not isinstance(config, TrainingConfig):
         raise TypeError(f"config must be TrainingConfig, got {type(config).__name__}")
@@ -309,35 +342,47 @@ def load_preferences(
     rows_seen = len(rows)
     unparsed = 0
     mismatched = 0
+    empty_completion = 0
+    identical = 0
     over_length = 0
     kept: list[PreferenceRow] = []
     max_length = config.dataset.max_seq_length
-    for chosen, rejected in zip(chosen_column, rejected_column, strict=True):
-        decision = _keep_row(chosen, rejected, tokenizer, max_length)
+    slice_size = config.dataset.slice_size
+    held_out_size = config.dataset.held_out_size
+    need = slice_size + held_out_size
+    order = list(range(rows_seen))
+    random.Random(config.seed).shuffle(order)
+    examined = 0
+    for index in order:
+        if len(kept) >= need:
+            break
+        examined += 1
+        decision = _keep_row(chosen_column[index], rejected_column[index], tokenizer, max_length)
         if decision is _Drop.UNPARSED:
             unparsed += 1
         elif decision is _Drop.MISMATCH:
             mismatched += 1
+        elif decision is _Drop.EMPTY:
+            empty_completion += 1
+        elif decision is _Drop.IDENTICAL:
+            identical += 1
         elif decision is _Drop.OVER_LENGTH:
             over_length += 1
         else:
             kept.append(decision)
 
-    slice_size = config.dataset.slice_size
-    held_out_size = config.dataset.held_out_size
-    need = slice_size + held_out_size
-    if need > len(kept):
+    if len(kept) < need:
         raise ValueError(
             f"slice_size {slice_size} plus held_out_size {held_out_size} is {need}, "
-            f"and {len(kept)} rows remain after drops "
-            f"(rows_seen={rows_seen}, unparsed={unparsed}, "
-            f"mismatched_prefix={mismatched}, over_length={over_length})."
+            f"and {len(kept)} rows were kept "
+            f"(rows_seen={rows_seen}, rows_examined={examined}, "
+            f"unparsed={unparsed}, mismatched_prefix={mismatched}, "
+            f"empty_completion={empty_completion}, identical={identical}, "
+            f"over_length={over_length})."
         )
 
-    order = list(range(len(kept)))
-    random.Random(config.seed).shuffle(order)
-    train = tuple(kept[index] for index in order[:slice_size])
-    held = tuple(kept[index] for index in order[slice_size : slice_size + held_out_size])
+    train = tuple(kept[:slice_size])
+    held = tuple(kept[slice_size : slice_size + held_out_size])
     return LoadedPreferences(
         dataset_name=config.dataset.dataset_name,
         dataset_revision=revision,
@@ -347,8 +392,11 @@ def load_preferences(
         seed=config.seed,
         max_seq_length=max_length,
         rows_seen=rows_seen,
+        rows_examined=examined,
         unparsed=unparsed,
         mismatched_prefix=mismatched,
+        empty_completion=empty_completion,
+        identical=identical,
         over_length=over_length,
         train=train,
         held_out=held,
@@ -359,7 +407,9 @@ def dataset_run_record(loaded: LoadedPreferences) -> dict[str, object]:
     """JSON-ready counts for ``{output_dir}/run.json``.
 
     ``train_rows`` and ``held_out_rows`` are the sizes of the two sets
-    after the slice. ``rows_seen`` is the raw row count before drops.
+    after the slice. ``rows_seen`` is the length of the frame.
+    ``rows_examined`` is how many rows were parsed. Drop counts cover
+    the examined rows only.
     """
     if not isinstance(loaded, LoadedPreferences):
         raise TypeError(f"loaded must be LoadedPreferences, got {type(loaded).__name__}")
@@ -372,8 +422,11 @@ def dataset_run_record(loaded: LoadedPreferences) -> dict[str, object]:
         "seed": loaded.seed,
         "max_seq_length": loaded.max_seq_length,
         "rows_seen": loaded.rows_seen,
+        "rows_examined": loaded.rows_examined,
         "unparsed": loaded.unparsed,
         "mismatched_prefix": loaded.mismatched_prefix,
+        "empty_completion": loaded.empty_completion,
+        "identical": loaded.identical,
         "over_length": loaded.over_length,
         "train_rows": len(loaded.train),
         "held_out_rows": len(loaded.held_out),
