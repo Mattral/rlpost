@@ -11,17 +11,17 @@ The repository was formerly [Improving-LLM-Models-with-RLHF-PPO-DPO](https://git
 
 Unit-tested on CPU. No GPU benchmark yet.
 
-Check on 2026-11-30, Python 3.12, torch 2.15.0+cpu, `PYTHONPATH=src`:
+Check on 2026-12-10, Python 3.12.3, torch 2.15.0+cpu, `.venv`:
 
-- `pytest --collect-only -q` collects 257 tests. The per-file counts sum to 257.
-- `pytest -q` exits 0 and prints 257 progress marks. `/usr/bin/time` reported 206.96s.
+- `pytest --collect-only -q` collects 274 tests. The per-file counts sum to 274.
+- `pytest -q` exits 0 and prints 274 progress marks. `/usr/bin/time` reported 99.27s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
-- One `@pytest.mark.slow` test is not in that count. The default command does not collect it, and it was not run.
+- Two `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split.
 
 Recount after you change tests:
 
 ```bash
-PYTHONPATH=src pytest --collect-only -q
+.venv/bin/python -m pytest --collect-only -q
 ```
 
 There is no coverage number in this README. A green coverage run has not been recorded.
@@ -37,7 +37,7 @@ There is no coverage number in this README. A green coverage run has not been re
 | `src/rlpost/dpo_engine.py` | `DPOTrainer`. `run-dpo --tiny` calls it. |
 | `src/rlpost/sft_engine.py` | Completion-token SFT. `train-sft --tiny` trains `tiny_lm` on CPU. |
 | `src/rlpost/reward_engine.py` | Bradley-Terry reward model. `train-reward --tiny` trains a tiny scorer on CPU. |
-| `src/rlpost/dataset.py` | Preference-pair loading. Toy mode slices Anthropic HH-RLHF to 1,000 rows when it builds the cache. |
+| `src/rlpost/dataset.py` | HH-RLHF preference loader. A seeded slice and a disjoint held-out set. Over-length rows are dropped. The commands do not call it yet. |
 | `src/rlpost/cli.py` | Four Typer commands. Each `--tiny` path trains on CPU. See below. |
 | `train.py` | Exits with status 2. It does not call `PPOTrainer`. |
 | `configs/` | YAML for a toy run and a default run. |
@@ -113,7 +113,7 @@ python -m rlpost.cli run-dpo --tiny --steps 2 --output-dir ./outputs/dpo-tiny
 
 `run-dpo --tiny` builds one tiny Llama and freezes a copy of that initial policy as the reference. It tokenizes a fixed list of preference strings and takes `--steps` updates on CPU. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. At step 0 the loss is ln 2, within absolute tolerance `1e-6`, and the margin is 0. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Weights match with `torch.equal`.
 
-`TrainingConfig.toy_mode()` sets the policy id to `distilgpt2` and leaves `policy_model_revision` empty. `load_policy` rejects that empty revision. The dataset name is `Anthropic/hh-rlhf` and the batch size is 8. `TrainingConfig.default_config()` names `Qwen/Qwen2.5-0.5B-Instruct` at commit `7ae557604adf67be50417f59c2c2f167def9a775`. That SHA is the Hugging Face model API `sha`, looked up on 2026-11-30. The commands do not call `load_policy` yet. There is no reference model id. The reference is a frozen copy of the policy. Those are stored defaults. They are not a measured run.
+`TrainingConfig.toy_mode()` sets the policy id to `distilgpt2` and leaves `policy_model_revision` empty. `load_policy` rejects that empty revision. The dataset id is `Anthropic/hh-rlhf` at commit `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`. That SHA is the Hugging Face dataset API `sha`, looked up on 2026-12-10. The stored slice is 1024 and the held-out set is 128. The batch size is 8 and `max_seq_length` is 256. `TrainingConfig.default_config()` names `Qwen/Qwen2.5-0.5B-Instruct` at commit `7ae557604adf67be50417f59c2c2f167def9a775` (model API `sha`, looked up on 2026-11-30) and the same dataset pin, slice, and held-out size. Its `max_seq_length` is 512. The commands do not call `load_policy` or `load_preferences` yet. There is no reference model id. The reference is a frozen copy of the policy. Those are stored defaults. They are not a measured run.
 
 ## Install
 
@@ -125,7 +125,7 @@ pip install -e ".[test]"
 
 `[test]` pins pytest 9.2.0, ruff 0.17.3, and TRL 1.17.1. Nothing imports peft, so there is no `[lora]` extra. The package does not import accelerate and does not declare a `[train]` extra. `requirements-cpu.txt` still pins `accelerate==1.15.0` because TRL requires it. The CPU job installs `.[test]` under that lock and the CPU torch index. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-The measured-scope check above used a virtualenv with the CPU wheel of torch 2.15.0 and `PYTHONPATH=src`. It did not run `pip install -e .`.
+The measured-scope check above used `.venv` (Python 3.12.3, torch 2.15.0+cpu). Pytest imported `rlpost` from `src/rlpost` through the editable install already in that virtualenv. The check did not run `pip install`.
 
 ## Layout
 
