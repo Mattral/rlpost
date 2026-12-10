@@ -16,6 +16,10 @@ import pytest
 from pydantic import ValidationError
 
 from rlpost.config import (
+    HH_RLHF_DATASET,
+    HH_RLHF_HELD_OUT_SIZE,
+    HH_RLHF_REVISION,
+    HH_RLHF_SLICE_SIZE,
     AlignmentConfig,
     DatasetConfig,
     ModelConfig,
@@ -215,19 +219,28 @@ class TestDatasetConfig:
     def test_default_dataset_config(self) -> None:
         """Verify default DatasetConfig values."""
         config = DatasetConfig()
-        assert config.dataset_name == "Anthropic/hh-rlhf"
+        assert config.dataset_name == HH_RLHF_DATASET
+        assert config.dataset_revision == HH_RLHF_REVISION
+        assert config.dataset_split == "train"
+        assert config.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.held_out_size == HH_RLHF_HELD_OUT_SIZE
         assert config.batch_size == 32
         assert config.max_seq_length == 512
-        assert config.dataset_size is None
         assert config.preprocessing_num_workers == 4
+        assert "dataset_size" not in DatasetConfig.model_fields
 
-    def test_dataset_size_is_a_positive_prefix_or_absent(self) -> None:
-        """None keeps the split. A set size is an int >= 1."""
-        assert DatasetConfig(dataset_size=4).dataset_size == 4
+    def test_slice_and_held_out_sizes_are_at_least_one(self) -> None:
+        """Both draws are required sizes. Zero and negative are rejected."""
+        assert DatasetConfig(slice_size=4).slice_size == 4
+        assert DatasetConfig(held_out_size=2).held_out_size == 2
         with pytest.raises(ValueError):
-            DatasetConfig(dataset_size=0)
+            DatasetConfig(slice_size=0)
         with pytest.raises(ValueError):
-            DatasetConfig(dataset_size=-3)
+            DatasetConfig(slice_size=-3)
+        with pytest.raises(ValueError):
+            DatasetConfig(held_out_size=0)
+        with pytest.raises(ValueError):
+            DatasetConfig(held_out_size=-1)
 
     def test_batch_size_validation(self) -> None:
         """Verify batch size must be positive."""
@@ -280,7 +293,13 @@ class TestTrainingConfig:
         assert config.model.policy_model_revision == ""
         assert config.model.dtype == "float32"
         assert config.dataset.batch_size == 8
-        assert config.dataset.dataset_name == "Anthropic/hh-rlhf"
+        assert config.dataset.dataset_name == HH_RLHF_DATASET
+        assert config.dataset.dataset_revision == HH_RLHF_REVISION
+        assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
+        assert config.dataset.max_seq_length == 256
+        assert config.dataset.preprocessing_num_workers == 0
+        assert not hasattr(config.dataset, "dataset_size")
 
     def test_default_config(self) -> None:
         """Verify default_config model id and output directory."""
@@ -289,6 +308,14 @@ class TestTrainingConfig:
         assert config.model.policy_model_revision == "7ae557604adf67be50417f59c2c2f167def9a775"
         assert config.model.dtype == "float32"
         assert config.output_dir == "./outputs/rlpost_default_run"
+        assert config.dataset.dataset_name == HH_RLHF_DATASET
+        assert config.dataset.dataset_revision == HH_RLHF_REVISION
+        assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
+        assert config.dataset.batch_size == 32
+        assert config.dataset.max_seq_length == 512
+        assert config.dataset.preprocessing_num_workers == 4
+        assert not hasattr(config.dataset, "dataset_size")
 
     def test_config_yaml_loading(self) -> None:
         """Verify TrainingConfig can be loaded from YAML file."""
@@ -364,7 +391,14 @@ class TestConfigYAMLLoading:
         assert config.alignment.kl_estimator == "k2"
         assert config.alignment.temperature == 1.0
         assert config.checkpoint_path is None
-        assert config.dataset.dataset_size is None
+        assert config.dataset.dataset_name == HH_RLHF_DATASET
+        assert config.dataset.dataset_revision == HH_RLHF_REVISION
+        assert config.dataset.dataset_split == "train"
+        assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
+        assert config.dataset.max_seq_length == 256
+        assert config.dataset.preprocessing_num_workers == 0
+        assert not hasattr(config.dataset, "dataset_size")
 
     def test_load_default_yaml(self) -> None:
         """Verify default.yaml can be loaded from configs directory."""
@@ -377,7 +411,23 @@ class TestConfigYAMLLoading:
         assert config.alignment.kl_estimator == "k2"
         assert config.alignment.temperature == 1.0
         assert config.checkpoint_path is None
-        assert config.dataset.dataset_size is None
+        assert config.dataset.dataset_name == HH_RLHF_DATASET
+        assert config.dataset.dataset_revision == HH_RLHF_REVISION
+        assert config.dataset.dataset_split == "train"
+        assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
+        assert config.dataset.batch_size == 32
+        assert config.dataset.max_seq_length == 512
+        assert config.dataset.preprocessing_num_workers == 4
+        assert not hasattr(config.dataset, "dataset_size")
+
+    def test_dataset_size_in_yaml_raises(self) -> None:
+        """``dataset_size`` was removed. A YAML file that still sets it raises."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "old.yaml"
+            path.write_text("dataset:\n  dataset_size: 100\n")
+            with pytest.raises(ValidationError, match="dataset_size"):
+                TrainingConfig.from_yaml(path)
 
     def test_reference_model_id_in_yaml_raises(self) -> None:
         """A second model id is not stored. The reference is a frozen copy."""
