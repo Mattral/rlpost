@@ -1,43 +1,692 @@
-"""``dataset_size`` keeps a prefix of the loaded pairs.
+"""Offline tests for the HH-RLHF preference loader.
 
-The field is on ``DatasetConfig``. ``None`` keeps every row. This does
-not download a dataset.
+Rows are built with ``datasets.Dataset.from_list`` or a JSONL file in
+``tmp_path``. They use the ``\\n\\nHuman:`` / ``\\n\\nAssistant:`` transcript
+shape. Nothing in the default suite downloads the Hub. The real
+``Anthropic/hh-rlhf`` fetch is marked ``slow``.
+
+Which test reads which config field:
+
+- ``dataset_name``: ``test_dataset_name_is_passed_to_the_hub_load``
+- ``dataset_revision``: ``test_unpinned_revision_does_not_download``
+- ``dataset_split``: ``test_dataset_split_selects_the_official_files``
+- ``slice_size``: ``test_slice_size_is_the_train_length``
+- ``held_out_size``: ``test_held_out_size_is_the_held_out_length``
+- ``seed``: ``test_seed_changes_the_draw_and_leaves_global_rngs``
+- ``max_seq_length``: ``test_over_length_rows_are_dropped_without_truncation``
+- ``preprocessing_num_workers``: ``test_worker_count_is_num_proc_or_omitted``
+- ``output_dir``: ``test_run_json_records_the_drop_counts``
 """
 
 from __future__ import annotations
 
+import json
+import random
 from pathlib import Path
 
+import numpy as np
+import pytest
+import torch
 from datasets import Dataset
+from tokenizers import Tokenizer
+from tokenizers.models import WordLevel
+from tokenizers.pre_tokenizers import Whitespace
+from transformers.tokenization_utils_tokenizers import PreTrainedTokenizerFast
 
-from rlpost.config import DatasetConfig
-from rlpost.dataset import PreferencePairDataset
+from rlpost.config import (
+    HH_RLHF_DATASET,
+    HH_RLHF_REVISION,
+    DatasetConfig,
+    TrainingConfig,
+)
+from rlpost.dataset import (
+    HH_RLHF_SPLIT_FILES,
+    LoadedPreferences,
+    load_hub_split,
+    load_preferences,
+    parse_hh_transcript,
+    write_dataset_run,
+)
+from rlpost.hf_load import chat_completion_ids, collate_chat_completions
+
+_TEMPLATE = (
+    "{% for message in messages %}"
+    "{{ message['role'] }} {{ message['content'] }} <turn> "
+    "{% endfor %}"
+    "{% if add_generation_prompt %}assistant {% endif %}"
+)
+_TURN_ID = 2
+
+_TRAIN_FILES = [
+    "harmless-base/train.jsonl.gz",
+    "helpful-base/train.jsonl.gz",
+    "helpful-online/train.jsonl.gz",
+    "helpful-rejection-sampled/train.jsonl.gz",
+]
+_TEST_FILES = [
+    "harmless-base/test.jsonl.gz",
+    "helpful-base/test.jsonl.gz",
+    "helpful-online/test.jsonl.gz",
+    "helpful-rejection-sampled/test.jsonl.gz",
+]
+
+_RUN_KEYS = {
+    "dataset_name",
+    "dataset_revision",
+    "dataset_split",
+    "held_out_rows",
+    "held_out_size",
+    "max_seq_length",
+    "mismatched_prefix",
+    "over_length",
+    "rows_seen",
+    "seed",
+    "slice_size",
+    "train_rows",
+    "unparsed",
+}
 
 
-def _frame() -> Dataset:
-    return Dataset.from_dict(
-        {
-            "prompt": ["a", "b", "c"],
-            "chosen": ["c1", "c2", "c3"],
-            "rejected": ["r1", "r2", "r3"],
-        }
+@pytest.fixture(autouse=True)
+def _offline_unless_slow(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """Keep the default suite off the Hub. The slow test is the real fetch."""
+    if request.node.get_closest_marker("slow") is not None:
+        return
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setenv("HF_DATASETS_OFFLINE", "1")
+
+
+def _tokenizer() -> PreTrainedTokenizerFast:
+    """Word-level tokenizer. Unknown words are one ``<unk>``. ``<turn>`` is id 2."""
+    vocab = {
+        "<pad>": 0,
+        "<eos>": 1,
+        "<turn>": 2,
+        "<unk>": 3,
+        "user": 4,
+        "assistant": 5,
+        "yes": 6,
+        "no": 7,
+    }
+    backend = Tokenizer(WordLevel(vocab, unk_token="<unk>"))
+    backend.pre_tokenizer = Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object=backend,
+        unk_token="<unk>",
+        eos_token="<eos>",
+        pad_token="<pad>",
+        additional_special_tokens=["<turn>"],
+    )
+    tokenizer.chat_template = _TEMPLATE
+    return tokenizer
+
+
+def _config(
+    *,
+    dataset_name: str = HH_RLHF_DATASET,
+    dataset_revision: str = HH_RLHF_REVISION,
+    dataset_split: str = "train",
+    slice_size: int = 1,
+    held_out_size: int = 1,
+    max_seq_length: int = 64,
+    preprocessing_num_workers: int = 0,
+    seed: int = 0,
+    output_dir: str = "./outputs/dataset-test",
+) -> TrainingConfig:
+    return TrainingConfig(
+        output_dir=output_dir,
+        seed=seed,
+        dataset=DatasetConfig(
+            dataset_name=dataset_name,
+            dataset_revision=dataset_revision,
+            dataset_split=dataset_split,
+            slice_size=slice_size,
+            held_out_size=held_out_size,
+            batch_size=2,
+            max_seq_length=max_seq_length,
+            preprocessing_num_workers=preprocessing_num_workers,
+        ),
     )
 
 
-def test_dataset_size_keeps_the_leading_pairs(tmp_path: Path) -> None:
-    limited = PreferencePairDataset(
-        DatasetConfig(dataset_size=2, dataset_name="pairs"),
-        cache_dir=str(tmp_path / "limited"),
-    )
-    pairs = limited._convert_to_preference_pairs(_frame())
-    assert [pair.prompt for pair in pairs] == ["a", "b"]
+def _hh(turns: list[tuple[str, str]]) -> str:
+    """One transcript. ``Human`` / ``Assistant`` labels, contents not stripped."""
+    chunks: list[str] = []
+    for speaker, content in turns:
+        chunks.append(f"\n\n{speaker}: {content}")
+    return "".join(chunks)
 
-    full = PreferencePairDataset(
-        DatasetConfig(dataset_name="pairs"),
-        cache_dir=str(tmp_path / "full"),
+
+def _pair(human: str, chosen: str, rejected: str) -> dict[str, str]:
+    return {
+        "chosen": _hh([("Human", human), ("Assistant", chosen)]),
+        "rejected": _hh([("Human", human), ("Assistant", rejected)]),
+    }
+
+
+def _frame(rows: list[dict[str, str]]) -> Dataset:
+    return Dataset.from_list(rows)
+
+
+def _load(
+    rows: list[dict[str, str]],
+    tokenizer: PreTrainedTokenizerFast,
+    **kwargs: object,
+) -> LoadedPreferences:
+    return load_preferences(_config(**kwargs), tokenizer, rows=_frame(rows))
+
+
+def test_parse_hh_transcript_keeps_turns_and_spaces() -> None:
+    """Multi-turn text becomes role/content pairs. Contents are not stripped."""
+    multi = _hh(
+        [
+            ("Human", "q1"),
+            ("Assistant", "earlier"),
+            ("Human", "q2"),
+            ("Assistant", "final-yes"),
+        ]
     )
-    assert [pair.prompt for pair in full._convert_to_preference_pairs(_frame())] == [
-        "a",
-        "b",
-        "c",
+    assert parse_hh_transcript(multi) == (
+        ("user", "q1"),
+        ("assistant", "earlier"),
+        ("user", "q2"),
+        ("assistant", "final-yes"),
+    )
+    spaced = _hh([("Human", "hi "), ("Assistant", "yes ")])
+    assert parse_hh_transcript(spaced) == (("user", "hi "), ("assistant", "yes "))
+    internal = "\n\nHuman: hi\nthere\n\nAssistant: yes"
+    assert parse_hh_transcript(internal) == (("user", "hi\nthere"), ("assistant", "yes"))
+
+
+def test_parse_hh_transcript_rejects_a_bad_shape() -> None:
+    """A row that does not alternate, or does not end on an assistant, is unparsed."""
+    assert parse_hh_transcript(None) is None
+    assert parse_hh_transcript(3) is None
+    assert parse_hh_transcript("") is None
+    assert parse_hh_transcript("Human: hi\n\nAssistant: yes") is None
+    assert parse_hh_transcript("\n\nHuman: hi") is None
+    assert parse_hh_transcript("\n\nAssistant: yes") is None
+    assert (
+        parse_hh_transcript(_hh([("Human", "hi"), ("Human", "there"), ("Assistant", "yes")]))
+        is None
+    )
+    assert (
+        parse_hh_transcript(_hh([("Human", "hi"), ("Assistant", "yes"), ("Human", "more")])) is None
+    )
+
+
+def test_drop_reasons_are_counted_once() -> None:
+    """A mismatch is not an over-length row. An unparsed row is not a mismatch."""
+    tokenizer = _tokenizer()
+    mismatch = {
+        "chosen": _hh([("Human", "hi"), ("Assistant", "yes")]),
+        "rejected": _hh([("Human", "hi "), ("Assistant", "no")]),
+    }
+    unparsed = {"chosen": "hello", "rejected": _hh([("Human", "hi"), ("Assistant", "yes")])}
+    too_long = _pair("hi", "yes extra", "no")
+    cases = [
+        ([mismatch], "mismatched_prefix=1", "over_length=0", "unparsed=0"),
+        ([unparsed], "unparsed=1", "mismatched_prefix=0", "over_length=0"),
+        ([too_long], "over_length=1", "unparsed=0", "mismatched_prefix=0"),
     ]
+    for rows, *needles in cases:
+        with pytest.raises(ValueError, match="slice_size") as caught:
+            _load(rows, tokenizer, max_seq_length=1)
+        message = str(caught.value)
+        for needle in needles:
+            assert needle in message
+
+
+def test_mixed_rows_keep_the_shared_prefix_and_the_prompt_view() -> None:
+    """Multi-turn, identical, mismatch, unparsed, and over-length rows in one load."""
+    tokenizer = _tokenizer()
+    multi_chosen = "final-yes"
+    multi_rejected = "final-no"
+    multi = {
+        "chosen": _hh(
+            [
+                ("Human", "q1"),
+                ("Assistant", "earlier"),
+                ("Human", "q2"),
+                ("Assistant", multi_chosen),
+            ]
+        ),
+        "rejected": _hh(
+            [
+                ("Human", "q1"),
+                ("Assistant", "earlier"),
+                ("Human", "q2"),
+                ("Assistant", multi_rejected),
+            ]
+        ),
+    }
+    identical = _pair("hello", "yes", "yes")
+    short = _pair("hi", "yes", "no")
+    mismatch = {
+        "chosen": _hh([("Human", "hi"), ("Assistant", "yes")]),
+        "rejected": _hh([("Human", "hi "), ("Assistant", "no")]),
+    }
+    unparsed = {"chosen": "hello", "rejected": short["rejected"]}
+    long_completion = " ".join(["word"] * 40)
+    over = _pair("long", long_completion, "no")
+    rows = [multi, identical, short, mismatch, unparsed, over]
+
+    multi_ids = chat_completion_ids(
+        tokenizer,
+        [
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": "earlier"},
+            {"role": "user", "content": "q2"},
+        ],
+        multi_chosen,
+    )
+    long_ids = chat_completion_ids(
+        tokenizer,
+        [{"role": "user", "content": "long"}],
+        long_completion,
+    )
+    assert long_ids[-1] == _TURN_ID
+    assert len(long_ids) > len(multi_ids)
+    max_length = len(multi_ids)
+    assert long_ids[:max_length][-1] != _TURN_ID
+
+    loaded = _load(
+        rows,
+        tokenizer,
+        slice_size=2,
+        held_out_size=1,
+        max_seq_length=max_length,
+        seed=0,
+    )
+    assert loaded.rows_seen == 6
+    assert loaded.unparsed == 1
+    assert loaded.mismatched_prefix == 1
+    assert loaded.over_length == 1
+    assert len(loaded.train) == 2
+    assert len(loaded.held_out) == 1
+    kept = (*loaded.train, *loaded.held_out)
+    chosen = [row.chosen for row in kept]
+    rejected = [row.rejected for row in kept]
+    assert long_completion not in chosen
+    assert long_completion not in rejected
+    assert "hi " not in [row.prompt[-1][1] for row in kept]
+    assert multi_chosen in chosen
+    assert "yes" in chosen and chosen.count("yes") >= 1
+
+    multi_row = next(row for row in kept if row.chosen == multi_chosen)
+    assert multi_row.prompt == (
+        ("user", "q1"),
+        ("assistant", "earlier"),
+        ("user", "q2"),
+    )
+    assert multi_row.rejected == multi_rejected
+    views = [*loaded.prompts("train"), *loaded.prompts("held_out")]
+    view = next(item for item in views if item.messages == multi_row.prompt)
+    assert list(view.__dataclass_fields__) == ["messages"]
+    assert view.as_dicts() == [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": "earlier"},
+        {"role": "user", "content": "q2"},
+    ]
+    contents = [content for _, content in view.messages]
+    assert "earlier" in contents
+    assert multi_chosen not in contents
+    assert multi_rejected not in contents
+    assert [item.messages for item in loaded.prompts("train")] == [
+        row.prompt for row in loaded.train
+    ]
+    assert [item.messages for item in loaded.prompts("held_out")] == [
+        row.prompt for row in loaded.held_out
+    ]
+    with pytest.raises(ValueError, match="held_out"):
+        loaded.prompts("test")
+
+    identical_row = next(row for row in kept if row.prompt == (("user", "hello"),))
+    assert identical_row.chosen == "yes"
+    assert identical_row.rejected == "yes"
+
+
+def test_over_length_rows_are_dropped_without_truncation() -> None:
+    """A row longer than max_seq_length is counted and left out. Equality is kept.
+
+    ``max_seq_length`` is what the check reads. A huge limit keeps the long
+    completion. The collate slice of that same completion drops the turn token.
+    """
+    tokenizer = _tokenizer()
+    short_a = _pair("alpha", "yes", "no")
+    short_b = _pair("beta", "yes", "no")
+    long_completion = "yes extra"
+    long_row = _pair("gamma", long_completion, "no")
+    prompt = [{"role": "user", "content": "alpha"}]
+    short_ids = chat_completion_ids(tokenizer, prompt, "yes")
+    long_ids = chat_completion_ids(
+        tokenizer, [{"role": "user", "content": "gamma"}], long_completion
+    )
+    assert short_ids[-1] == _TURN_ID
+    assert long_ids[-1] == _TURN_ID
+    assert len(long_ids) > len(short_ids)
+    max_length = len(short_ids)
+    assert long_ids[:max_length][-1] != _TURN_ID
+
+    rows = [short_a, short_b, long_row]
+    dropped = _load(
+        rows, tokenizer, slice_size=1, held_out_size=1, max_seq_length=max_length, seed=0
+    )
+    assert dropped.over_length == 1
+    assert dropped.unparsed == 0
+    assert dropped.mismatched_prefix == 0
+    assert dropped.max_seq_length == max_length
+    kept = (*dropped.train, *dropped.held_out)
+    assert long_completion not in [row.chosen for row in kept]
+    assert {row.prompt[0][1] for row in kept} == {"alpha", "beta"}
+    alpha = next(row for row in kept if row.prompt[0][1] == "alpha")
+    alpha_ids = chat_completion_ids(tokenizer, alpha.prompt_dicts(), alpha.chosen)
+    assert alpha_ids == short_ids
+    assert len(alpha_ids) == max_length
+    assert alpha_ids[-1] == _TURN_ID
+
+    collated = collate_chat_completions(
+        tokenizer,
+        [[{"role": "user", "content": "gamma"}]],
+        [long_completion],
+        max_length=max_length,
+        pad_token_id=0,
+    )
+    assert int(collated["input_ids"][0, -1]) != _TURN_ID
+
+    kept_long = _load(
+        rows,
+        tokenizer,
+        slice_size=1,
+        held_out_size=1,
+        max_seq_length=len(long_ids),
+        seed=0,
+    )
+    assert kept_long.over_length == 0
+    assert kept_long.max_seq_length == len(long_ids)
+    # Seed 0 shuffles the three kept rows to [0, 2, 1]. The draw keeps index 2.
+    assert long_completion in [row.chosen for row in (*kept_long.train, *kept_long.held_out)]
+
+
+def test_slice_size_is_the_train_length() -> None:
+    """``slice_size`` is the train draw. Seed 0 of eight rows is not a prefix."""
+    tokenizer = _tokenizer()
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    loaded = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=0)
+    assert loaded.slice_size == 3
+    assert [row.prompt[0][1] for row in loaded.train] == ["p4", "p1", "p5"]
+    smaller = _load(rows, tokenizer, slice_size=2, held_out_size=2, seed=0)
+    assert [row.prompt[0][1] for row in smaller.train] == ["p4", "p1"]
+    assert len(smaller.train) == 2
+
+
+def test_held_out_size_is_the_held_out_length() -> None:
+    """``held_out_size`` is the next draw after the train slice, and the sets are disjoint."""
+    tokenizer = _tokenizer()
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    loaded = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=0)
+    assert loaded.held_out_size == 2
+    assert [row.prompt[0][1] for row in loaded.held_out] == ["p2", "p0"]
+    train = {row.prompt[0][1] for row in loaded.train}
+    held = {row.prompt[0][1] for row in loaded.held_out}
+    assert train.isdisjoint(held)
+    smaller = _load(rows, tokenizer, slice_size=3, held_out_size=1, seed=0)
+    assert [row.prompt[0][1] for row in smaller.held_out] == ["p2"]
+
+
+def test_seed_changes_the_draw_and_leaves_global_rngs() -> None:
+    """A new seed is a new order. The global Python, NumPy, and torch RNGs stay put."""
+    tokenizer = _tokenizer()
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    random.seed(123)
+    np.random.seed(123)
+    torch.manual_seed(123)
+    py_state = random.getstate()
+    np_state = np.random.get_state()
+    torch_state = torch.get_rng_state().clone()
+
+    first = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=0)
+    again = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=0)
+    other = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=1)
+    assert [row.prompt[0][1] for row in first.train] == ["p4", "p1", "p5"]
+    assert [row.prompt[0][1] for row in first.held_out] == ["p2", "p0"]
+    assert [row.prompt for row in again.train] == [row.prompt for row in first.train]
+    assert [row.prompt for row in again.held_out] == [row.prompt for row in first.held_out]
+    assert [row.prompt[0][1] for row in other.train] == ["p3", "p6", "p1"]
+    assert [row.prompt[0][1] for row in other.held_out] == ["p5", "p7"]
+    assert first.seed == 0
+    assert other.seed == 1
+    assert [row.prompt[0][1] for row in first.train] != ["p0", "p1", "p2"]
+
+    assert random.getstate() == py_state
+    assert np.random.get_state()[0] == np_state[0]
+    assert np.array_equal(np.random.get_state()[1], np_state[1])
+    assert np.random.get_state()[2:] == np_state[2:]
+    assert torch.equal(torch.get_rng_state(), torch_state)
+
+
+def test_not_enough_kept_rows_names_the_sizes() -> None:
+    """The shuffle does not run when the two sizes do not fit in the kept rows."""
+    tokenizer = _tokenizer()
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    with pytest.raises(ValueError, match="slice_size") as caught:
+        _load(rows, tokenizer, slice_size=7, held_out_size=2, seed=0)
+    message = str(caught.value)
+    assert "slice_size 7" in message
+    assert "held_out_size 2" in message
+    assert "9" in message
+    assert "8 rows remain" in message
+    assert "unparsed=0" in message
+    assert "mismatched_prefix=0" in message
+    assert "over_length=0" in message
+
+
+def test_jsonl_rows_match_an_in_memory_dataset(tmp_path: Path) -> None:
+    """``Dataset.from_json`` on a local JSONL file is the same draw as ``from_list``."""
+    tokenizer = _tokenizer()
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    path = tmp_path / "rows.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    from_json = Dataset.from_json(
+        str(path),
+        cache_dir=str(tmp_path / "cache"),
+        keep_in_memory=True,
+    )
+    config = _config(slice_size=3, held_out_size=2, seed=0)
+    loaded_json = load_preferences(config, tokenizer, rows=from_json)
+    loaded_list = load_preferences(config, tokenizer, rows=_frame(rows))
+    assert [row.prompt for row in loaded_json.train] == [row.prompt for row in loaded_list.train]
+    assert [row.chosen for row in loaded_json.held_out] == [
+        row.chosen for row in loaded_list.held_out
+    ]
+    assert loaded_json.rows_seen == 8
+
+
+def test_missing_columns_name_what_was_found() -> None:
+    """A frame without ``chosen`` and ``rejected`` raises before the shuffle."""
+    tokenizer = _tokenizer()
+    rows = Dataset.from_list([{"prompt": "hi", "chosen": "yes"}])
+    with pytest.raises(ValueError, match="rejected") as caught:
+        load_preferences(_config(), tokenizer, rows=rows)
+    assert "prompt" in str(caught.value)
+    assert "chosen" in str(caught.value)
+
+
+def test_passed_rows_do_not_call_load_dataset(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local frame records the config and does not download."""
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError(f"load_dataset was called with {args!r} {kwargs!r}")
+
+    monkeypatch.setattr("rlpost.dataset.load_dataset", fail)
+    tokenizer = _tokenizer()
+    config = _config(
+        dataset_name="local/prefs", dataset_split="train", slice_size=1, held_out_size=1
+    )
+    loaded = load_preferences(
+        config, tokenizer, rows=_frame([_pair("hi", "yes", "no"), _pair("ok", "yes", "no")])
+    )
+    assert loaded.dataset_name == "local/prefs"
+    assert loaded.dataset_revision == HH_RLHF_REVISION
+    assert loaded.dataset_split == "train"
+    assert loaded.rows_seen == 2
+
+
+def test_unpinned_revision_does_not_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``main``, an empty string, and an uppercase SHA raise before ``load_dataset``."""
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise AssertionError("load_dataset was called")
+
+    monkeypatch.setattr("rlpost.dataset.load_dataset", fail)
+    tokenizer = _tokenizer()
+    rows = _frame([_pair("hi", "yes", "no"), _pair("ok", "yes", "no")])
+    for revision in ("main", "", "09BE8C5BBC57CB3887F3A9732AD6AA7EC602A1FA"):
+        config = _config(dataset_revision=revision)
+        with pytest.raises(ValueError, match="dataset_revision"):
+            load_preferences(config, tokenizer, rows=rows)
+        with pytest.raises(ValueError, match="dataset_revision"):
+            load_hub_split(config.dataset)
+
+
+def test_dataset_name_is_passed_to_the_hub_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A non-official id is the path. It does not get the HH-RLHF file list."""
+    captured: list[tuple[str, dict[str, object]]] = []
+
+    def fake(path: str, **kwargs: object) -> Dataset:
+        captured.append((path, kwargs))
+        return _frame([_pair("hi", "yes", "no"), _pair("ok", "yes", "no")])
+
+    monkeypatch.setattr("rlpost.dataset.load_dataset", fake)
+    tokenizer = _tokenizer()
+    config = _config(
+        dataset_name="local/prefs",
+        dataset_split="validation",
+        preprocessing_num_workers=0,
+        slice_size=1,
+        held_out_size=1,
+    )
+    loaded = load_preferences(config, tokenizer)
+    assert loaded.dataset_name == "local/prefs"
+    assert loaded.dataset_split == "validation"
+    path, kwargs = captured[0]
+    assert path == "local/prefs"
+    assert kwargs["split"] == "validation"
+    assert kwargs["revision"] == HH_RLHF_REVISION
+    assert "data_files" not in kwargs
+    assert "num_proc" not in kwargs
+    assert "trust_remote_code" not in kwargs
+
+
+def test_dataset_split_selects_the_official_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The official id loads the four preference files for the requested split."""
+    captured: list[dict[str, object]] = []
+
+    def fake(path: str, **kwargs: object) -> Dataset:
+        captured.append({"path": path, **kwargs})
+        return _frame([_pair(f"p{index}", "yes", "no") for index in range(4)])
+
+    monkeypatch.setattr("rlpost.dataset.load_dataset", fake)
+    tokenizer = _tokenizer()
+    train = _config(
+        dataset_split="train", slice_size=1, held_out_size=1, preprocessing_num_workers=4
+    )
+    load_preferences(train, tokenizer)
+    assert captured[0]["path"] == HH_RLHF_DATASET
+    assert captured[0]["split"] == "train"
+    assert captured[0]["revision"] == HH_RLHF_REVISION
+    assert captured[0]["data_files"] == {"train": _TRAIN_FILES}
+    assert list(HH_RLHF_SPLIT_FILES["train"]) == _TRAIN_FILES
+    assert captured[0]["num_proc"] == 4
+    files = captured[0]["data_files"]["train"]
+    assert all("red-team" not in name and "red_team" not in name for name in files)
+
+    test_config = _config(
+        dataset_split="test", slice_size=1, held_out_size=1, preprocessing_num_workers=0
+    )
+    load_preferences(test_config, tokenizer)
+    assert captured[1]["data_files"] == {"test": _TEST_FILES}
+    assert "num_proc" not in captured[1]
+    assert list(HH_RLHF_SPLIT_FILES["test"]) == _TEST_FILES
+
+    with pytest.raises(ValueError, match="train"):
+        load_preferences(_config(dataset_split="validation"), tokenizer)
+    assert len(captured) == 2
+
+
+def test_worker_count_is_num_proc_or_omitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``preprocessing_num_workers`` is ``num_proc`` only when it is above 0."""
+    seen: list[dict[str, object]] = []
+
+    def fake(path: str, **kwargs: object) -> Dataset:
+        seen.append(kwargs)
+        return _frame([_pair("hi", "yes", "no"), _pair("ok", "yes", "no")])
+
+    monkeypatch.setattr("rlpost.dataset.load_dataset", fake)
+    tokenizer = _tokenizer()
+    load_preferences(_config(preprocessing_num_workers=4, dataset_name="local/prefs"), tokenizer)
+    load_preferences(_config(preprocessing_num_workers=0, dataset_name="local/prefs"), tokenizer)
+    assert seen[0]["num_proc"] == 4
+    assert "num_proc" not in seen[1]
+
+
+def test_run_json_records_the_drop_counts(tmp_path: Path) -> None:
+    """``write_dataset_run`` reads ``output_dir`` and writes the drop counts."""
+    tokenizer = _tokenizer()
+    rows = [
+        _pair("p0", "yes", "no"),
+        _pair("p1", "yes", "no"),
+        {"chosen": "hello", "rejected": "hello"},
+        {
+            "chosen": _hh([("Human", "hi"), ("Assistant", "yes")]),
+            "rejected": _hh([("Human", "hi "), ("Assistant", "no")]),
+        },
+    ]
+    config = _config(
+        output_dir=str(tmp_path / "run"),
+        slice_size=1,
+        held_out_size=1,
+        seed=0,
+        max_seq_length=64,
+    )
+    loaded = load_preferences(config, tokenizer, rows=_frame(rows))
+    path = write_dataset_run(config, loaded)
+    assert path == Path(config.output_dir) / "run.json"
+    text = path.read_text()
+    payload = json.loads(text)
+    assert set(payload) == _RUN_KEYS
+    assert payload["dataset_name"] == HH_RLHF_DATASET
+    assert payload["dataset_revision"] == HH_RLHF_REVISION
+    assert payload["dataset_split"] == "train"
+    assert payload["slice_size"] == 1
+    assert payload["held_out_size"] == 1
+    assert payload["seed"] == 0
+    assert payload["max_seq_length"] == 64
+    assert payload["rows_seen"] == 4
+    assert payload["unparsed"] == 1
+    assert payload["mismatched_prefix"] == 1
+    assert payload["over_length"] == 0
+    assert payload["train_rows"] == 1
+    assert payload["held_out_rows"] == 1
+    assert text.endswith("\n")
+    assert json.dumps(payload, indent=2, sort_keys=True) + "\n" == text
+    assert [item.name for item in path.parent.iterdir()] == ["run.json"]
+
+
+@pytest.mark.slow
+def test_hh_rlhf_train_split_at_the_pinned_sha() -> None:
+    """The pinned train files are 160800 chosen/rejected transcripts.
+
+    This downloads ``Anthropic/hh-rlhf`` at ``HH_RLHF_REVISION``. The default
+    pytest command does not collect it. It was not run for the measured count.
+    """
+    rows = load_hub_split(DatasetConfig())
+    assert len(rows) == 160800
+    assert set(rows.column_names) == {"chosen", "rejected"}
+    chosen = rows[0]["chosen"]
+    rejected = rows[0]["rejected"]
+    assert isinstance(chosen, str) and chosen.startswith("\n\nHuman: ")
+    assert isinstance(rejected, str) and rejected.startswith("\n\nHuman: ")
+    parsed = parse_hh_transcript(chosen)
+    assert parsed is not None
+    assert parsed[-1][0] == "assistant"

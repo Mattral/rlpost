@@ -1673,8 +1673,9 @@ Cover:
     Ruff check and ruff format check pass. The slow Qwen test is
     still not in that count and was not run.
 
-### [ ] S0.11e-b Dataset loading
+### [~] S0.11e-b Dataset loading
 - Depends on: S0.11e-a.
+- Branch: `feat/S0.11e-b-dataset-load`.
 - One preference dataset and one prompt dataset. Each load uses a fixed
   slice and a fixed split, and records the dataset id, the revision,
   and the slice.
