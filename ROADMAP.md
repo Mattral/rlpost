@@ -1680,12 +1680,16 @@ Cover:
   `Anthropic/hh-rlhf` transcripts into prompt messages, a chosen
   assistant turn, and a rejected assistant turn. `prompts` is those
   rows with the completions removed.
-- The train slice and the held-out set are one seeded shuffle of the
-  kept rows from one Hub split. The recorded fields are the dataset
-  id, the revision SHA, the split, `slice_size`, `held_out_size`, and
-  `TrainingConfig.seed`.
-- A row whose chat-template prompt or either completion is longer than
-  `max_seq_length` is dropped and counted. It is not truncated.
+- The train slice and the held-out set are one seeded shuffle of every
+  index in one Hub split. Rows are parsed in that order until
+  `slice_size + held_out_size` are kept. The recorded fields are the
+  dataset id, the revision SHA, the split, `slice_size`,
+  `held_out_size`, and `TrainingConfig.seed`.
+- A row is dropped and counted when it does not parse, the prompt
+  prefix differs, a completion is empty or whitespace, the two
+  completions are identical, or the chat-template prompt or either
+  completion is longer than `max_seq_length`. It is not truncated.
+  Drop counts cover the examined rows only.
   `collate_chat_completions` still slices.
 - The CLI does not call the loader. That wiring is S0.11e-c.
 - Notes:
@@ -1728,15 +1732,23 @@ Cover:
     Those are not a measured sample of how many rows survive the
     length check. `max_seq_length` is still 256 in the toy config
     and 512 in the default config, so the kept rows can differ.
-    If `slice_size + held_out_size` is larger than the rows left
-    after drops, `load_preferences` raises `ValueError` and names
-    the sizes, the remaining count, and the three drop counts.
-    Drops happen first. `unparsed`, `mismatched_prefix`, and
+    Indexes are shuffled with `random.Random(TrainingConfig.seed)`
+    before any row is parsed. Rows are then parsed in that order
+    until `slice_size + held_out_size` are kept. Rows after that
+    point are not parsed and are not tokenized. Drop counts cover
+    the examined rows only. `rows_seen` is the length of the frame.
+    `rows_examined` is how many rows were parsed. If the walk ends
+    with fewer kept rows than that sum, `load_preferences` raises
+    `ValueError` and names the sizes, the kept count, `rows_seen`,
+    `rows_examined`, and the five drop counts. `unparsed`,
+    `mismatched_prefix`, `empty_completion`, `identical`, and
     `over_length` are separate counts. A row is only one of them.
-    An equal chosen and rejected pair is kept. The shuffle is
-    `random.Random(TrainingConfig.seed)` on the kept indexes. It
-    does not sort the draw and it does not touch the global Python,
-    NumPy, or torch RNGs. There is no training `DataLoader`.
+    An empty or whitespace-only chosen or rejected completion is
+    `empty_completion` (`str.strip`). Identical final assistant text
+    is `identical` (exact `==`). A blank pair is `empty_completion`
+    only. The shuffle does not sort the draw and it does not touch
+    the global Python, NumPy, or torch RNGs. There is no training
+    `DataLoader`.
     The length check calls `chat_prompt_ids` and
     `chat_completion_ids`. Those lists are not sliced. A row is
     dropped when the prompt or either completion is longer than
@@ -1756,24 +1768,31 @@ Cover:
     `write_dataset_run` writes `{output_dir}/run.json` with
     `dataset_name`, `dataset_revision`, `dataset_split`,
     `slice_size`, `held_out_size`, `seed`, `max_seq_length`,
-    `rows_seen`, `unparsed`, `mismatched_prefix`, `over_length`,
-    `train_rows`, and `held_out_rows`. The write is a temp file,
-    an `fsync`, and `os.replace`. The CLI does not call
+    `rows_seen`, `rows_examined`, `unparsed`, `mismatched_prefix`,
+    `empty_completion`, `identical`, `over_length`, `train_rows`,
+    and `held_out_rows`. Drop counts cover the examined rows only.
+    The write is a temp file, an `fsync`, and `os.replace`. The CLI
+    does not call
     `load_preferences` or `write_dataset_run`. `--tiny` still uses
     `TINY_DPO_PAIRS` and `TINY_PPO_PROMPTS`.
     Offline tests build transcripts with `Dataset.from_list` and
     with JSONL in `tmp_path`. They include a multi-turn prompt, a
-    mismatched prefix, and an over-length row. The real download
+    mismatched prefix, an identical pair, an empty completion, a
+    whitespace-only completion, and an over-length row. One test
+    wraps `apply_chat_template` and checks that rows past a full
+    slice and held-out set are not tokenized. The same seed draws
+    the same rows. The real download
     is `@pytest.mark.slow` and was not run. It would assert that
     the pinned train files have 160800 rows. That length is the
     datasets-server count from the lookup, not a measurement from
     this suite. How many of those rows fit the Qwen chat template
     at `max_seq_length` 512 was not measured.
-    Pytest on 2026-12-10, `.venv`, torch 2.15.0+cpu: 274 passed.
-    `pytest --collect-only -q` lists per-file counts that sum to
-    274. `pytest -q` exited 0 and printed 274 progress marks. It
-    did not print its own duration line. `/usr/bin/time` reported
-    99.27s. Ruff check and ruff format check pass. Two tests are
+    Pytest on 2026-12-10, `.venv`, Python 3.12.3, torch 2.15.0+cpu:
+    277 passed. `pytest --collect-only -q` lists per-file counts
+    that sum to 277. `pytest -q` exited 0 and printed 277 progress
+    marks. It did not print its own duration line. `/usr/bin/time`
+    reported 105.78s. Ruff check and ruff format check pass. Two
+    tests are
     `@pytest.mark.slow`. The default command does not collect
     them. The Qwen download and the HH-RLHF download were not run.
 
@@ -2152,3 +2171,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-11-30 · S0.11e-a · `load_policy` pins a commit SHA and a dtype, takes pad and the turn-ending EOS from the tokenizer and the generation config, and disables dropout before `frozen_reference_copy`. Step 0 on the tiny saved model is ln 2, ratio 1, and KL 0. 251 passed. The slow Qwen download was not run. · b531e43
 - 2026-11-30 · S0.11e-a · `DPOTrainer` requires the policy, the reference, and the tokenizer. `load_policy` is the only `from_pretrained` in `src/`. `reference_model_id` is removed. `default.yaml` pins `Qwen/Qwen2.5-0.5B-Instruct` at `7ae557604adf67be50417f59c2c2f167def9a775`, the Hub `sha` looked up on 2026-11-30. Over-length dataset rows are S0.11e-b: drop or flag them, do not silently truncate the EOS. 257 passed. · 5e848c3
 - 2026-12-10 · S0.11e-b · `load_preferences` parses `Anthropic/hh-rlhf` at `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`, the dataset API `sha` looked up on 2026-12-10. Mismatched prefixes and over-length rows are dropped and counted. The train slice and the held-out set are one seeded shuffle. `dataset_size` is removed. The CLI does not call the loader. 274 passed. The slow Hub download was not run. · ffb07e2
+- 2026-12-10 · S0.11e-b · Identical completions and empty or whitespace-only completions are dropped and counted. Indexes are shuffled before parsing, and parsing stops once the slice and the held-out set are full. Drop counts cover the examined rows only. 277 passed. The slow Hub download was not run. · 778067e

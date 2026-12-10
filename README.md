@@ -13,8 +13,8 @@ Unit-tested on CPU. No GPU benchmark yet.
 
 Check on 2026-12-10, Python 3.12.3, torch 2.15.0+cpu, `.venv`:
 
-- `pytest --collect-only -q` collects 274 tests. The per-file counts sum to 274.
-- `pytest -q` exits 0 and prints 274 progress marks. `/usr/bin/time` reported 99.27s.
+- `pytest --collect-only -q` collects 277 tests. The per-file counts sum to 277.
+- `pytest -q` exits 0 and prints 277 progress marks. `/usr/bin/time` reported 105.78s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
 - Two `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split.
 
@@ -37,7 +37,7 @@ There is no coverage number in this README. A green coverage run has not been re
 | `src/rlpost/dpo_engine.py` | `DPOTrainer`. `run-dpo --tiny` calls it. |
 | `src/rlpost/sft_engine.py` | Completion-token SFT. `train-sft --tiny` trains `tiny_lm` on CPU. |
 | `src/rlpost/reward_engine.py` | Bradley-Terry reward model. `train-reward --tiny` trains a tiny scorer on CPU. |
-| `src/rlpost/dataset.py` | HH-RLHF preference loader. A seeded slice and a disjoint held-out set. Over-length rows are dropped. The commands do not call it yet. |
+| `src/rlpost/dataset.py` | HH-RLHF preference loader. Indexes are shuffled, then parsed until the slice and the held-out set are full. Unparsed rows, mismatched prefixes, empty completions, identical completions, and over-length rows are dropped. The commands do not call it yet. |
 | `src/rlpost/cli.py` | Four Typer commands. Each `--tiny` path trains on CPU. See below. |
 | `train.py` | Exits with status 2. It does not call `PPOTrainer`. |
 | `configs/` | YAML for a toy run and a default run. |
