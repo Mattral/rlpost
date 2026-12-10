@@ -13,9 +13,10 @@ Unit-tested on CPU. No GPU benchmark yet.
 
 Check on 2026-11-30, Python 3.12, torch 2.15.0+cpu, `PYTHONPATH=src`:
 
-- `pytest --collect-only -q` collects 235 tests. The per-file counts sum to 235.
-- `pytest -q` exits 0 and prints 235 progress marks. `/usr/bin/time` reported 106.23s.
+- `pytest --collect-only -q` collects 257 tests. The per-file counts sum to 257.
+- `pytest -q` exits 0 and prints 257 progress marks. `/usr/bin/time` reported 206.96s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
+- One `@pytest.mark.slow` test is not in that count. The default command does not collect it, and it was not run.
 
 Recount after you change tests:
 
@@ -30,6 +31,7 @@ There is no coverage number in this README. A green coverage run has not been re
 | Path | What it is |
 | --- | --- |
 | `src/rlpost/config.py` | Pydantic configs. `TrainingConfig.toy_mode()` and `from_yaml`. Tested in `tests/test_config.py`. |
+| `src/rlpost/hf_load.py` | `load_policy`: a pinned causal LM, chat-template prompt ids, dropout off, and a frozen reference copy. Offline tests in `tests/test_hf_load.py`. The commands do not call it yet. |
 | `src/rlpost/ops.py` | `gather_logprobs`: logits at position `t` score token `t+1`. Shape `[B, T, V]` in, `[B, T-1]` out. `response_token_mask` marks generated response tokens in that layout. `clip_gradients` clips when `max_grad_norm` is positive and leaves the gradients alone when it is `0`. |
 | `src/rlpost/ppo_engine.py` | The only PPO implementation: `PPOTrainer`. GAE, a clipped policy loss, a value loss (unclipped unless `value_clip` is set), entropy, and a per-token KL (default `k2`). Losses and advantages use the response-token mask. `train_step` uses `gather_logprobs`. |
 | `src/rlpost/dpo_engine.py` | `DPOTrainer`. `run-dpo --tiny` calls it. |
@@ -111,7 +113,7 @@ python -m rlpost.cli run-dpo --tiny --steps 2 --output-dir ./outputs/dpo-tiny
 
 `run-dpo --tiny` builds one tiny Llama and freezes a copy of that initial policy as the reference. It tokenizes a fixed list of preference strings and takes `--steps` updates on CPU. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. At step 0 the loss is ln 2, within absolute tolerance `1e-6`, and the margin is 0. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Weights match with `torch.equal`.
 
-`TrainingConfig.toy_mode()` sets the policy and the reference model to `distilgpt2`, the dataset name to `Anthropic/hh-rlhf`, and the batch size to 8. Those are stored defaults. They are not a measured run.
+`TrainingConfig.toy_mode()` sets the policy id to `distilgpt2` and leaves `policy_model_revision` empty. `load_policy` rejects that empty revision. The dataset name is `Anthropic/hh-rlhf` and the batch size is 8. `TrainingConfig.default_config()` names `Qwen/Qwen2.5-0.5B-Instruct` at commit `7ae557604adf67be50417f59c2c2f167def9a775`. That SHA is the Hugging Face model API `sha`, looked up on 2026-11-30. The commands do not call `load_policy` yet. There is no reference model id. The reference is a frozen copy of the policy. Those are stored defaults. They are not a measured run.
 
 ## Install
 

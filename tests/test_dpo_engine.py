@@ -52,7 +52,7 @@ from unittest.mock import MagicMock
 import pytest
 import torch
 import torch.nn.functional as F
-from tests.tiny_lm import VOCAB, tiny_causal_lm
+from tests.tiny_lm import VOCAB, TinyCharTokenizer, tiny_causal_lm
 from trl.trainer.dpo_trainer import DPOTrainer as TrlDPOTrainer
 from trl.trainer.utils import add_fused_lm_head
 
@@ -123,7 +123,12 @@ def _trainer(
         config.optimization.learning_rate = learning_rate
     policy = tiny_causal_lm(policy_seed)
     reference = tiny_causal_lm(reference_seed)
-    return DPOTrainer(config, policy_model=policy, reference_model=reference)
+    return DPOTrainer(
+        config,
+        policy_model=policy,
+        reference_model=reference,
+        tokenizer=TinyCharTokenizer(),
+    )
 
 
 class TestDPOTrainerInit:
@@ -135,7 +140,12 @@ class TestDPOTrainerInit:
         config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         reference = tiny_causal_lm(1)
-        trainer = DPOTrainer(config, policy_model=policy, reference_model=reference)
+        trainer = DPOTrainer(
+            config,
+            policy_model=policy,
+            reference_model=reference,
+            tokenizer=TinyCharTokenizer(),
+        )
 
         assert trainer.config is config
         assert trainer.policy_model is policy
@@ -147,6 +157,56 @@ class TestDPOTrainerInit:
         opt_ids = {id(p) for group in trainer.optimizer.param_groups for p in group["params"]}
         assert opt_ids == {id(p) for p in policy.parameters()}
 
+    def test_missing_model_or_tokenizer_raises(self) -> None:
+        """A model id is not loaded here. ``load_policy`` builds the three objects."""
+        config = TrainingConfig.toy_mode()
+        config.log_to_wandb = False
+        policy = tiny_causal_lm(0)
+        reference = tiny_causal_lm(1)
+        tokenizer = TinyCharTokenizer()
+        with pytest.raises(TypeError, match="load_policy"):
+            DPOTrainer(config, policy_model=None, reference_model=reference, tokenizer=tokenizer)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="load_policy"):
+            DPOTrainer(config, policy_model=policy, reference_model=None, tokenizer=tokenizer)  # type: ignore[arg-type]
+        with pytest.raises(TypeError, match="load_policy"):
+            DPOTrainer(config, policy_model=policy, reference_model=reference, tokenizer=None)
+
+    def test_same_module_is_rejected(self) -> None:
+        config = TrainingConfig.toy_mode()
+        config.log_to_wandb = False
+        policy = tiny_causal_lm(0)
+        with pytest.raises(ValueError, match="different modules"):
+            DPOTrainer(
+                config,
+                policy_model=policy,
+                reference_model=policy,
+                tokenizer=TinyCharTokenizer(),
+            )
+
+    def test_init_does_not_call_from_pretrained(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The constructor holds the objects it was given. It does not download."""
+
+        def boom(*args: object, **kwargs: object) -> None:
+            del args, kwargs
+            raise AssertionError("from_pretrained should not be called")
+
+        monkeypatch.setattr("transformers.AutoModelForCausalLM.from_pretrained", boom)
+        monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", boom)
+        config = TrainingConfig.toy_mode()
+        config.log_to_wandb = False
+        policy = tiny_causal_lm(0)
+        reference = tiny_causal_lm(1)
+        tokenizer = TinyCharTokenizer()
+        trainer = DPOTrainer(
+            config,
+            policy_model=policy,
+            reference_model=reference,
+            tokenizer=tokenizer,
+        )
+        assert trainer.policy_model is policy
+        assert trainer.reference_model is reference
+        assert trainer.tokenizer is tokenizer
+
     def test_reference_model_frozen(self):
         """The reference starts trainable. The trainer freezes it and leaves it out of the loss."""
         config = TrainingConfig.toy_mode()
@@ -154,7 +214,12 @@ class TestDPOTrainerInit:
         policy = tiny_causal_lm(0)
         reference = tiny_causal_lm(1)
         reference.requires_grad_(True)
-        trainer = DPOTrainer(config, policy_model=policy, reference_model=reference)
+        trainer = DPOTrainer(
+            config,
+            policy_model=policy,
+            reference_model=reference,
+            tokenizer=TinyCharTokenizer(),
+        )
 
         assert all(not p.requires_grad for p in trainer.reference_model.parameters())
         opt_ids = {id(p) for group in trainer.optimizer.param_groups for p in group["params"]}
@@ -478,7 +543,7 @@ class TestDPOConfiguration:
         trainer = _trainer(policy_seed=2, reference_seed=3, learning_rate=3e-4)
 
         assert trainer.config.model.policy_model_id == "distilgpt2"
-        assert trainer.config.model.reference_model_id == "distilgpt2"
+        assert not hasattr(trainer.config.model, "reference_model_id")
         assert trainer.optimizer.param_groups[0]["lr"] == 3e-4
 
     def test_custom_beta_from_config(self):
@@ -1009,7 +1074,12 @@ class TestDPOParity:
         config = TrainingConfig.toy_mode()
         config.log_to_wandb = False
         config.alignment.dpo_beta = beta
-        trainer = DPOTrainer(config, policy_model=policy, reference_model=reference)
+        trainer = DPOTrainer(
+            config,
+            policy_model=policy,
+            reference_model=reference,
+            tokenizer=TinyCharTokenizer(),
+        )
         reference_trl.requires_grad_(False)
         reference_trl.eval()
         policy.train()
