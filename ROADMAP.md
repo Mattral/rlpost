@@ -1796,25 +1796,44 @@ Cover:
     `@pytest.mark.slow`. The default command does not collect
     them. The Qwen download and the HH-RLHF download were not run.
 
-### [ ] S0.11e-c Wire the loaders into the commands
+### S0.11e-c Wire the loaders into the commands
 - Depends on: S0.11e-a and S0.11e-b.
-- `run-sft`, `train-reward`, `run-dpo`, and `run-ppo` take `--model`
-  and `--dataset` and keep `--tiny`.
-- PPO `train_step` uses the reference log-probs stored on the rollout.
+- Too big for one PR. Split on 2026-12-20 into S0.11e-c1 (SFT, the
+  reward model, and DPO) and S0.11e-c2 (PPO). Each sub-item is one PR.
+- The notes that were on this item now sit on the sub-item that owns
+  them. Notes that apply to both stay here.
 - Notes:
-  - 2026-11-11. Not done here. `PPOTrainer.train_step` forwards the
-    frozen reference and gathers log-probs again. `generate_rollout`
-    already stores `logprobs_reference` with shape `[B, R]`. `R` is
-    `max_response_length`, pad columns included. Each value is
-    `gather_logprobs(logits / temperature)` on the packed forward,
-    with the same attention mask `train_step` builds. On the response
-    tokens the KL mean keeps, the stored values and that second
-    gather are the same numbers. Use the stored values. The update
-    then does one fewer reference forward. `frozen_reference_copy`
-    still lived in `dpo_engine.py` when this note was written.
-    S0.11d moved it to `repro.py`. `train_step` still forwards the
-    reference. The stored `[B, R]` log-probs are still unused.
-  - 2026-11-12. Not done here. `SFTTrainer` (Hugging Face `Trainer`),
+  - 2026-11-19. `use_peft_lora`, `lora_rank`, `lora_alpha`,
+    `lora_dropout`, and `lora_target_modules` are removed from
+    `ModelConfig`, `toy_mode`, `default_config`, and both YAML files.
+    Nothing read them. The `[lora]` extra is removed. Nothing imports
+    peft. Re-add LoRA only together with code that applies it and a
+    test that only the adapter weights change. That is not part of
+    S0.11e-a, S0.11e-b, S0.11e-c1, or S0.11e-c2.
+
+### [ ] S0.11e-c1 Wire the loaders into SFT, the reward model, and DPO
+- Depends on: S0.11e-a and S0.11e-b.
+- `train-sft`, `train-reward`, and `run-dpo` take `--model` (through
+  `load_policy`) and `--dataset` (through `load_preferences`), and keep
+  `--tiny`.
+- SFT trains on the prompt plus the chosen completion. Batches use
+  `collate_chat_completions`. The S0.11e-b drop rules mean no kept row
+  is cut by that collator's slice.
+- `run.json` records the git SHA and a dirty flag; the torch,
+  transformers, and trl versions; the model id and revision; the
+  dataset id, revision, and split; the slice and held-out sizes; the
+  seed; every drop counter and `rows_examined`; the dtype; and the
+  device. Final metrics come from the run. None are typed.
+- The identical-pair check compares stripped text
+  (`chosen.strip() == rejected.strip()`), with a test.
+- End-to-end CPU tests, offline: the tiny Hugging Face model saved to
+  `tmp_path` and local HH-format rows. Each command runs N steps,
+  resumes in a fresh process, and equals an uninterrupted 2N run. The
+  real Qwen plus HH-RLHF run is `@pytest.mark.slow` only.
+- Each new config field comes with code that reads it and a test.
+  `extra="forbid"` stays.
+- Notes:
+  - 2026-11-12. `SFTTrainer` (Hugging Face `Trainer`),
     `sft_training_arguments`, the eval wiring, `load_model_with_lora`,
     `RewardModelTrainer` and `load_reward_model_with_lora`, both
     module `__main__` download blocks, `get_dataloader`, and
@@ -1831,13 +1850,6 @@ Cover:
     `default_config`, and both YAML files. It was accepted and ignored.
     A per-call `ceil(ratio * n_steps)` schedule would break the exact
     4-step versus 2-plus-2 resume.
-  - 2026-11-19. `use_peft_lora`, `lora_rank`, `lora_alpha`,
-    `lora_dropout`, and `lora_target_modules` are removed from
-    `ModelConfig`, `toy_mode`, `default_config`, and both YAML files.
-    Nothing read them. The `[lora]` extra is removed. Nothing imports
-    peft. Re-add LoRA only together with code that applies it and a
-    test that only the adapter weights change. That is not part of
-    S0.11e-a, S0.11e-b, or S0.11e-c.
   - 2026-11-30. S0.11e-a deleted the `from_pretrained` branch in
     `DPOTrainer.__init__`. The trainer requires the policy, the
     reference, and the tokenizer. `load_policy` is the only
@@ -1850,9 +1862,38 @@ Cover:
     `7ae557604adf67be50417f59c2c2f167def9a775`. The commands still
     do not load it. `configs/toy.yaml` still has an empty revision,
     and `load_policy` rejects that.
-    `missing_eos_penalty` stays a `RolloutGenerator` argument.
-    S0.11d left the decision of whether it becomes a config field to
-    S0.11e. This split does not add the field.
+  - 2026-12-10. On the PR #35 review: the identical check compares
+    exact strings, so `yes` and `yes ` count as a valid pair. That
+    pair only teaches a trailing space. Compare stripped text. This
+    item does that.
+
+### [ ] S0.11e-c2 Wire the loaders into PPO
+- Depends on: S0.11e-c1, because PPO needs a reward model from
+  `train-reward`.
+- `run-ppo` takes `--model` and `--dataset` and keeps `--tiny`. The
+  prompts are the `prompts("train")` view of `load_preferences`.
+- The reward model is loaded from a `train-reward` output directory.
+  `run.json` records that path, and the model revision from that
+  directory's own `run.json`.
+- `train_step` uses the reference log-probs stored on the rollout and
+  does not forward the frozen reference again. A test checks on CPU
+  that the stored values equal the recomputed ones exactly.
+- Notes:
+  - 2026-11-11. Not done here. `PPOTrainer.train_step` forwards the
+    frozen reference and gathers log-probs again. `generate_rollout`
+    already stores `logprobs_reference` with shape `[B, R]`. `R` is
+    `max_response_length`, pad columns included. Each value is
+    `gather_logprobs(logits / temperature)` on the packed forward,
+    with the same attention mask `train_step` builds. On the response
+    tokens the KL mean keeps, the stored values and that second
+    gather are the same numbers. Use the stored values. The update
+    then does one fewer reference forward. `frozen_reference_copy`
+    still lived in `dpo_engine.py` when this note was written.
+    S0.11d moved it to `repro.py`. `train_step` still forwards the
+    reference. The stored `[B, R]` log-probs are still unused.
+  - 2026-11-30. `missing_eos_penalty` stays a `RolloutGenerator`
+    argument. S0.11d left the decision of whether it becomes a config
+    field to S0.11e. This split does not add the field.
 
 ### [x] S0.9 Delete the orphaned distributed scaffolding
 - Branch: `chore/S0.9-delete-distributed`.
