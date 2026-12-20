@@ -1,7 +1,6 @@
 output_dir: ./outputs/toy_run
 seed: 42
 checkpoint_path: null
-log_to_wandb: true
 
 model:
   policy_model_id: distilgpt2

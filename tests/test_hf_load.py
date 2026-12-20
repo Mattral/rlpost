@@ -363,7 +363,6 @@ def test_step_zero_with_dropout_configured_above_zero(tmp_path: Path, offline: N
     assert not torch.equal(first, second)
 
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     config.output_dir = str(tmp_path)
     config.dataset.max_seq_length = 32
     config.model.policy_model_id = str(directory)

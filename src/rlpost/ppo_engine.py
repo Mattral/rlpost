@@ -123,11 +123,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch import Tensor
 
-try:
-    import wandb
-except ImportError:
-    wandb = None
-
 import rlpost.repro as repro
 from rlpost.alignment.rollout import (
     RolloutBatch,
@@ -391,7 +386,7 @@ class GeneralizedAdvantageEstimation:
 
 
 class PPOTrainer:
-    """PPO trainer with adaptive KL control and optional W&B logging.
+    """PPO trainer with adaptive KL control.
 
     This trainer orchestrates policy gradient updates, value function training,
     and KL-based adaptive penalty coefficient adjustment. All hyperparameters
@@ -443,11 +438,6 @@ class PPOTrainer:
 
         # Training state
         self.global_step = 0
-        self.use_wandb = config.log_to_wandb and wandb is not None
-
-        if self.use_wandb:
-            wandb.define_metric("ppo/global_step")
-            wandb.define_metric("ppo/*", step_metric="ppo/global_step")
 
         logger.info(
             f"PPO Trainer initialized: "
@@ -943,24 +933,6 @@ class PPOTrainer:
             clip_fraction=clip_fraction.item(),
         )
 
-        # Log to W&B
-        if self.use_wandb:
-            wandb.log(
-                {
-                    "ppo/policy_loss": metrics.policy_loss,
-                    "ppo/value_loss": metrics.value_loss,
-                    "ppo/entropy": metrics.entropy,
-                    "ppo/kl_divergence": metrics.kl_divergence,
-                    "ppo/explained_variance": metrics.explained_variance,
-                    "ppo/adaptive_kl_coefficient": metrics.adaptive_kl_coefficient,
-                    "ppo/reward_mean": metrics.reward_mean,
-                    "ppo/advantage_mean": metrics.advantage_mean,
-                    "ppo/clip_fraction": metrics.clip_fraction,
-                    "ppo/global_step": self.global_step,
-                },
-                step=self.global_step,
-            )
-
         self.global_step += 1
 
         return metrics
@@ -1050,7 +1022,7 @@ def tiny_ppo_config(
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command actually uses. The learning rate is ``1e-2`` so a few CPU
     steps move the tiny policy. That is not a tuned rate.
-    ``log_to_wandb`` is false. ``max_seq_length`` is 32, under the tiny
+    ``max_seq_length`` is 32, under the tiny
     Llama's position limit of 64. The policy id is ``tiny_lm``. That id
     is not loaded. The reference is a frozen copy of the policy, not a
     second model id.
@@ -1059,7 +1031,6 @@ def tiny_ppo_config(
         raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
     config.model.policy_model_id = "tiny_lm"

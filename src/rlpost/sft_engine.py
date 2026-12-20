@@ -151,7 +151,7 @@ def tiny_sft_config(
 
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command uses. The learning rate is ``1e-2`` so a few CPU steps move
-    this model. That is not a tuned rate. ``log_to_wandb`` is false.
+    this model. That is not a tuned rate.
     ``max_seq_length`` is 32. The policy id is the string ``tiny_lm`` and
     is not loaded. There is no reference model id.
     """
@@ -159,7 +159,6 @@ def tiny_sft_config(
         raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
     config.model.policy_model_id = "tiny_lm"

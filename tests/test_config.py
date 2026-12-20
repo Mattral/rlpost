@@ -268,7 +268,6 @@ class TestTrainingConfig:
         """Verify default TrainingConfig can be instantiated."""
         config = TrainingConfig()
         assert config.output_dir == "./outputs"
-        assert config.log_to_wandb is True
         assert isinstance(config.model, ModelConfig)
         assert isinstance(config.optimization, OptimizationConfig)
         assert isinstance(config.alignment, AlignmentConfig)
@@ -444,6 +443,16 @@ class TestConfigYAMLLoading:
             path.write_text("optimization:\n  warmup_ratio: 0.1\n")
             with pytest.raises(ValidationError, match="warmup_ratio"):
                 TrainingConfig.from_yaml(path)
+
+    def test_log_to_wandb_in_yaml_raises(self) -> None:
+        """W&B logging was removed. A YAML that still sets it is an error."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "wandb.yaml"
+            path.write_text("log_to_wandb: false\n")
+            with pytest.raises(ValidationError, match="log_to_wandb"):
+                TrainingConfig.from_yaml(path)
+        with pytest.raises(ValidationError, match="log_to_wandb"):
+            TrainingConfig(log_to_wandb=True)
 
     def test_typo_in_yaml_names_the_key(self) -> None:
         """A misspelled field raises, and the error names that key."""

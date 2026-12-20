@@ -150,7 +150,6 @@ def write_config(
         "output_dir": "./outputs/unused",
         "seed": seed,
         "checkpoint_path": None,
-        "log_to_wandb": False,
         "model": {
             "policy_model_id": model_id,
             "policy_model_revision": FAKE_SHA,

@@ -4,12 +4,7 @@
 gradient by ``0``. The trainers call ``clip_gradients``, which returns
 before that call when the threshold is ``0``. A negative threshold is
 rejected by ``OptimizationConfig`` and by ``clip_gradients``.
-
-``log_to_wandb`` is the field on ``TrainingConfig``. ``False`` does not
-log. ``True`` logs when wandb imported.
 """
-
-from types import SimpleNamespace
 
 import pytest
 import torch
@@ -59,9 +54,8 @@ def test_clip_gradients_rejects_a_bool_and_a_negative() -> None:
     assert torch.equal(weight.grad, torch.tensor([2.0]))
 
 
-def _dpo_trainer(max_grad_norm: float, log_to_wandb: bool) -> DPOTrainer:
+def _dpo_trainer(max_grad_norm: float) -> DPOTrainer:
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = log_to_wandb
     config.optimization.max_grad_norm = max_grad_norm
     config.optimization.learning_rate = 1e-2
     config.dataset.max_seq_length = 32
@@ -91,7 +85,7 @@ def test_dpo_step_with_max_grad_norm_zero_does_not_call_clip(
         return real(parameters, max_norm, *args, **kwargs)
 
     monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", spy)
-    trainer = _dpo_trainer(0.0, log_to_wandb=False)
+    trainer = _dpo_trainer(0.0)
     trainer.train_step(_one_pair())
     assert calls == []
 
@@ -105,45 +99,14 @@ def test_dpo_step_clips_at_the_configured_threshold(monkeypatch: pytest.MonkeyPa
         return real(parameters, max_norm, *args, **kwargs)
 
     monkeypatch.setattr(torch.nn.utils, "clip_grad_norm_", spy)
-    trainer = _dpo_trainer(0.5, log_to_wandb=False)
+    trainer = _dpo_trainer(0.5)
     trainer.train_step(_one_pair())
     assert calls == [0.5]
-
-
-def test_log_to_wandb_false_does_not_log(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[dict] = []
-    monkeypatch.setattr(
-        "rlpost.dpo_engine.wandb",
-        SimpleNamespace(log=lambda row: calls.append(row)),
-    )
-    trainer = _dpo_trainer(1.0, log_to_wandb=False)
-    trainer.train_step(_one_pair())
-    assert calls == []
-
-
-def test_log_to_wandb_true_logs_the_dpo_step(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[dict] = []
-    monkeypatch.setattr(
-        "rlpost.dpo_engine.wandb",
-        SimpleNamespace(log=lambda row: calls.append(dict(row))),
-    )
-    trainer = _dpo_trainer(1.0, log_to_wandb=True)
-    trainer.train_step(_one_pair())
-    assert len(calls) == 1
-    assert set(calls[0]) == {
-        "dpo/loss",
-        "dpo/policy_diff_mean",
-        "dpo/margin_mean",
-        "dpo/accuracy",
-        "dpo/global_step",
-    }
-    assert calls[0]["dpo/global_step"] == 1
 
 
 def test_dpo_optimizer_keeps_weight_decay_zero() -> None:
     """AdamW's own default is 0.01. The config field is what the trainer uses."""
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     config.optimization.weight_decay = 0.0
     trainer = DPOTrainer(
         config,

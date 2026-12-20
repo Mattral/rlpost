@@ -3,7 +3,7 @@
 This module provides:
 - DPO trainer for direct preference learning on pair data
 - DPO loss computation without explicit reward model
-- Batch processing and W&B logging
+- Batch processing
 - Comparable training loop to PPO
 """
 
@@ -20,11 +20,6 @@ import torch
 import torch.nn.functional as F
 from torch.nn import Module
 from torch.optim import AdamW
-
-try:
-    import wandb
-except ImportError:
-    wandb = None
 
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
@@ -596,17 +591,6 @@ class DPOTrainer:
 
         self.step_count += 1
 
-        if self.config.log_to_wandb and wandb is not None:
-            wandb.log(
-                {
-                    "dpo/loss": metrics.dpo_loss,
-                    "dpo/policy_diff_mean": metrics.policy_diff_mean,
-                    "dpo/margin_mean": metrics.margin_mean,
-                    "dpo/accuracy": metrics.accuracy,
-                    "dpo/global_step": self.step_count,
-                }
-            )
-
         return metrics
 
     def save_model(self, output_dir: str) -> None:
@@ -672,8 +656,8 @@ def tiny_dpo_config(
 
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command actually uses. The learning rate is ``1e-2`` so a few CPU
-    steps move the tiny policy. That is not a tuned rate. ``log_to_wandb``
-    is false. ``max_seq_length`` is 32, under the tiny Llama's position
+    steps move the tiny policy. That is not a tuned rate.
+    ``max_seq_length`` is 32, under the tiny Llama's position
     limit of 64. The policy id is ``tiny_lm``. That id is not loaded.
     The reference is a frozen copy of the policy, not a second model id.
     """
@@ -681,7 +665,6 @@ def tiny_dpo_config(
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
     config.model.policy_model_id = "tiny_lm"

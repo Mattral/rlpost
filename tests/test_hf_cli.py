@@ -377,7 +377,6 @@ def test_run_dpo_on_qwen_and_hh_rlhf(tmp_path: Path) -> None:
     dropout code. The tiny model above, saved with dropout 0.5, does.
     """
     config = yaml.safe_load((ROOT / "configs" / "default.yaml").read_text())
-    config["log_to_wandb"] = False
     config["dataset"].update(
         {"slice_size": 4, "held_out_size": 2, "batch_size": 2, "preprocessing_num_workers": 0}
     )
