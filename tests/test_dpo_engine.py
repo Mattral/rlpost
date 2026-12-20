@@ -116,7 +116,6 @@ def _trainer(
     # Distinct models. The training path copies the policy; this helper
     # does not, because a copy would make the TRL gap identically zero.
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     if beta is not None:
         config.alignment.dpo_beta = beta
     if learning_rate is not None:
@@ -137,7 +136,6 @@ class TestDPOTrainerInit:
     def test_init_creates_trainer(self):
         """A real Llama has parameters, and beta is dpo_beta rather than the PPO coefficient."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         reference = tiny_causal_lm(1)
         trainer = DPOTrainer(
@@ -160,7 +158,6 @@ class TestDPOTrainerInit:
     def test_missing_model_or_tokenizer_raises(self) -> None:
         """A model id is not loaded here. ``load_policy`` builds the three objects."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         reference = tiny_causal_lm(1)
         tokenizer = TinyCharTokenizer()
@@ -173,7 +170,6 @@ class TestDPOTrainerInit:
 
     def test_same_module_is_rejected(self) -> None:
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         with pytest.raises(ValueError, match="different modules"):
             DPOTrainer(
@@ -193,7 +189,6 @@ class TestDPOTrainerInit:
         monkeypatch.setattr("transformers.AutoModelForCausalLM.from_pretrained", boom)
         monkeypatch.setattr("transformers.AutoTokenizer.from_pretrained", boom)
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         reference = tiny_causal_lm(1)
         tokenizer = TinyCharTokenizer()
@@ -210,7 +205,6 @@ class TestDPOTrainerInit:
     def test_reference_model_frozen(self):
         """The reference starts trainable. The trainer freezes it and leaves it out of the loss."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         reference = tiny_causal_lm(1)
         reference.requires_grad_(True)
@@ -784,7 +778,6 @@ class TestCompletionLogProb:
     def test_tokenize_masks_the_prompt_prefix(self):
         """train_step's mask is 0 on the prompt prefix and on padding."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         config.dataset.max_seq_length = 8
         trainer = DPOTrainer(
             config,
@@ -847,7 +840,6 @@ class TestCompletionLogProb:
     def test_train_step_runs_a_batch_of_four(self):
         """The string path trains four unequal pairs. The reference gets no gradient."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         config.dataset.max_seq_length = 32
         config.optimization.learning_rate = 1e-2
         policy = tiny_causal_lm(0)
@@ -878,7 +870,6 @@ class TestCompletionLogProb:
     def test_padded_row_matches_the_row_alone(self):
         """Right padding does not change the short row's completion log-prob."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         config.dataset.max_seq_length = 32
         trainer = DPOTrainer(
             config,
@@ -1072,7 +1063,6 @@ class TestDPOParity:
         _weights_match(reference, reference_trl)
 
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         config.alignment.dpo_beta = beta
         trainer = DPOTrainer(
             config,

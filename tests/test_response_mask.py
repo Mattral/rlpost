@@ -163,7 +163,6 @@ def _run(
     old_log_probs: torch.Tensor,
 ) -> object:
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     policy = _FixedLogits(policy_logits)
     reference = _FixedLogits(ref_logits)
     value = _FixedValue(value_pred)
@@ -419,7 +418,6 @@ def test_advantage_mean_uses_response_tokens_only() -> None:
     old = torch.zeros(2, SEQ_LEN - 1)
 
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     config.alignment.gamma = 0.0
     config.alignment.advantage_normalization = True
     policy = _FixedLogits(config_logits)
@@ -516,7 +514,6 @@ def test_action_advantage_does_not_see_its_own_token() -> None:
     def run(token_ids: torch.Tensor) -> torch.Tensor:
         values = token_ids.to(dtype=torch.float32).cumsum(dim=-1)
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         config.alignment.gamma = 0.0
         config.alignment.advantage_normalization = False
         policy_logits = torch.zeros(2, seq_len, VOCAB)
@@ -577,7 +574,6 @@ def test_advantages_and_returns_stay_fixed_across_epochs() -> None:
     ids = torch.tensor([[1, 2, 3, 0]], dtype=torch.long)
 
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     config.alignment.gamma = 0.5
     config.alignment.gae_lambda = 0.5
     config.alignment.advantage_normalization = False

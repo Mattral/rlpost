@@ -3,34 +3,28 @@
 This module provides:
 - DPO trainer for direct preference learning on pair data
 - DPO loss computation without explicit reward model
-- Batch processing and W&B logging
+- Batch processing
 - Comparable training loop to PPO
 """
 
 import json
 import logging
 import os
-import random
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Tuple
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.nn import Module
 from torch.optim import AdamW
 
-try:
-    import wandb
-except ImportError:
-    wandb = None
-
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
 from rlpost.ops import clip_gradients, gather_logprobs
+from rlpost.provenance import run_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -597,17 +591,6 @@ class DPOTrainer:
 
         self.step_count += 1
 
-        if self.config.log_to_wandb and wandb is not None:
-            wandb.log(
-                {
-                    "dpo/loss": metrics.dpo_loss,
-                    "dpo/policy_diff_mean": metrics.policy_diff_mean,
-                    "dpo/margin_mean": metrics.margin_mean,
-                    "dpo/accuracy": metrics.accuracy,
-                    "dpo/global_step": self.step_count,
-                }
-            )
-
         return metrics
 
     def save_model(self, output_dir: str) -> None:
@@ -673,8 +656,8 @@ def tiny_dpo_config(
 
     Starts from ``TrainingConfig.toy_mode`` and then sets the fields this
     command actually uses. The learning rate is ``1e-2`` so a few CPU
-    steps move the tiny policy. That is not a tuned rate. ``log_to_wandb``
-    is false. ``max_seq_length`` is 32, under the tiny Llama's position
+    steps move the tiny policy. That is not a tuned rate.
+    ``max_seq_length`` is 32, under the tiny Llama's position
     limit of 64. The policy id is ``tiny_lm``. That id is not loaded.
     The reference is a frozen copy of the policy, not a second model id.
     """
@@ -682,7 +665,6 @@ def tiny_dpo_config(
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.log_to_wandb = False
     config.output_dir = output_dir
     config.checkpoint_path = checkpoint_path
     config.model.policy_model_id = "tiny_lm"
@@ -692,41 +674,16 @@ def tiny_dpo_config(
     return config
 
 
-def sample_preference_batch(
-    pairs: Sequence[Mapping[str, str]],
-    batch_size: int,
-) -> dict[str, list[str]]:
-    """Pick ``batch_size`` rows. Python, NumPy, and torch each draw once.
-
-    The strings themselves are fixed. Which rows appear is not. A resumed
-    run restores those three RNGs, so the next batch matches the
-    uninterrupted run. This is not a ``DataLoader`` and does not keep a
-    separate generator.
-    """
-    count = len(pairs)
-    if count < 1:
-        raise ValueError("pairs must be non-empty")
-    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
-        raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
-    start = random.randrange(count)
-    stride = int(np.random.randint(1, count)) if count > 1 else 1
-    shift = int(torch.randint(0, count, ()).item())
-    indices = [(start + stride * i + shift) % count for i in range(batch_size)]
-    return {
-        "prompt": [str(pairs[index]["prompt"]) for index in indices],
-        "chosen": [str(pairs[index]["chosen"]) for index in indices],
-        "rejected": [str(pairs[index]["rejected"]) for index in indices],
-    }
-
-
 def run_dpo_training(
     trainer: DPOTrainer,
     n_steps: int,
-    pairs: Sequence[Mapping[str, str]],
+    pairs: Sequence[object],
+    collate: Callable[[Sequence[object]], dict[str, torch.Tensor]],
     *,
+    source: Mapping[str, object],
     resume_from: str | Path | None = None,
 ) -> DPORunOutput:
-    """Run ``n_steps`` string DPO updates on ``tiny``-sized batches.
+    """Run ``n_steps`` DPO updates.
 
     Calls ``seed_everything`` once. On a fresh run the reference is then
     replaced with ``frozen_reference_copy`` of the policy, so π_ref is
@@ -734,15 +691,20 @@ def run_dpo_training(
     resumed call does not take that copy. ``load_checkpoint`` replaces
     the RNG, the policy, the reference, the optimizer, and
     ``step_count``. The saved reference is the frozen copy from the
-    start of the run. Each step samples a batch and calls ``train_step``.
-    When ``checkpoint_path`` is set, the checkpoint is written once, at
-    the end of this call.
+    start of the run. Each step draws ``dataset.batch_size`` row indexes
+    with ``repro.sample_batch_indices``, collates those rows, and calls
+    ``train_token_step``. When ``checkpoint_path`` is set, the checkpoint
+    is written once, at the end of this call.
 
     Args:
         trainer: DPO trainer. The policy is trained. The reference stored
             in the checkpoint is a frozen copy of the initial policy.
         n_steps: Updates to take in this call. At least 1.
-        pairs: Preference rows with ``prompt``, ``chosen``, and ``rejected``.
+        pairs: Preference rows. Their type is whatever ``collate`` reads.
+        collate: From ``rlpost.batching``: ``string_pairs`` for ``--tiny``
+            or ``chat_pairs`` for ``--model``. Returns the
+            ``collate_preference_pairs`` keys.
+        source: Written to ``run.json`` as ``source``.
         resume_from: Checkpoint to load before those updates. None starts
             from the trainer as it was constructed.
 
@@ -751,6 +713,8 @@ def run_dpo_training(
     """
     if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
         raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
+    if len(pairs) == 0:
+        raise ValueError("pairs is empty")
     repro.seed_everything(trainer.config.seed)
     if resume_from is None:
         trainer.reference_model = repro.frozen_reference_copy(trainer.policy_model)
@@ -770,8 +734,16 @@ def run_dpo_training(
     metrics: list[dict[str, float]] = []
     batch_size = trainer.config.dataset.batch_size
     for _ in range(n_steps):
-        batch = sample_preference_batch(pairs, batch_size)
-        step_metrics = trainer.train_step(batch)
+        indices = repro.sample_batch_indices(len(pairs), batch_size)
+        batch = collate([pairs[index] for index in indices])
+        step_metrics = trainer.train_token_step(
+            batch["chosen_ids"],
+            batch["chosen_attention_mask"],
+            batch["chosen_completion_mask"],
+            batch["rejected_ids"],
+            batch["rejected_attention_mask"],
+            batch["rejected_completion_mask"],
+        )
         losses.append(step_metrics.dpo_loss)
         metrics.append(step_metrics.to_dict())
     return _finish_dpo_run(
@@ -781,6 +753,7 @@ def run_dpo_training(
         step=trainer.step_count,
         losses=losses,
         metrics=metrics,
+        record={"provenance": run_provenance(trainer.policy_model), "source": dict(source)},
     )
 
 
@@ -792,8 +765,13 @@ def _finish_dpo_run(
     step: int,
     losses: list[float],
     metrics: list[dict[str, float]],
+    record: Mapping[str, object],
 ) -> DPORunOutput:
-    """Write the checkpoint, if any, and ``run.json``."""
+    """Write the checkpoint, if any, and ``run.json``.
+
+    ``record`` holds ``provenance`` and ``source``. Its keys are added to
+    ``run.json`` next to the losses.
+    """
     checkpoint = config.checkpoint_path
     if checkpoint is not None:
         repro.save_checkpoint(
@@ -823,6 +801,7 @@ def _finish_dpo_run(
                 "metrics": output.metrics,
                 "seed": output.seed,
                 "step": output.step,
+                **record,
             },
             indent=2,
             sort_keys=True,

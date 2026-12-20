@@ -47,7 +47,6 @@ class _TokenValue(nn.Module):
 def _config(tmp: Path, seed: int, checkpoint: Path | None) -> TrainingConfig:
     config = TrainingConfig.toy_mode()
     config.seed = seed
-    config.log_to_wandb = False
     config.optimization.learning_rate = 1e-2
     config.output_dir = str(tmp)
     config.checkpoint_path = None if checkpoint is None else str(checkpoint)

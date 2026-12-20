@@ -17,8 +17,8 @@ is a different schema and is not requested.
 A row is dropped when a transcript does not parse, when the two
 transcripts do not share a prompt prefix, when the chosen or rejected
 completion is empty or whitespace, when those two completions are the
-same text, or when the chat template makes the prompt or either
-completion longer than ``max_seq_length``. A row is only one of those
+same text after ``str.strip``, or when the chat template makes the
+prompt or either completion longer than ``max_seq_length``. A row is only one of those
 counts. Drop counts cover the examined rows only. ``load_preferences``
 shuffles every index with ``random.Random(seed)`` and then parses in
 that order until the train slice and the held-out set are both full.
@@ -26,8 +26,9 @@ Rows after that point are not parsed and are not tokenized. Dropped
 rows are not truncated: ``collate_chat_completions`` still slices to
 ``max_length``, and that slice can drop the turn token.
 
-``load_preferences`` does not build a training ``DataLoader``. The CLI
-does not call it.
+``load_preferences`` does not build a training ``DataLoader``.
+``train-sft``, ``train-reward``, and ``run-dpo`` call it when they are
+given ``--model`` and ``--dataset``. ``run-ppo`` does not.
 """
 
 from __future__ import annotations
@@ -99,8 +100,9 @@ class PreferenceRow:
     """One kept preference row. Messages are stored, not token ids.
 
     ``prompt`` is every turn except the last assistant turn. ``chosen``
-    and ``rejected`` are that last turn's text. An equal pair is
-    dropped. So is a completion that is empty or only whitespace.
+    and ``rejected`` are that last turn's text. A pair whose stripped
+    texts are equal is dropped. So is a completion that is empty or only
+    whitespace. The stored text is not stripped.
     """
 
     prompt: tuple[tuple[str, str], ...]
@@ -257,8 +259,9 @@ def _keep_row(
 
     The checks run in order: unparsed, mismatched prefix, empty or
     whitespace-only completion, identical completions, then over-length.
-    Empty is ``str.strip`` on either completion. Identical is exact
-    ``==`` and is not applied to a blank pair. Kept text is not stripped.
+    Empty is ``str.strip`` on either completion. Identical compares the
+    stripped texts, so ``yes`` and ``yes `` are one answer. It is not
+    applied to a blank pair. Kept text is not stripped.
     Over-length is the check that calls the chat template.
     """
     chosen_turns = parse_hh_transcript(chosen)
@@ -271,7 +274,7 @@ def _keep_row(
     rejected_text = rejected_turns[-1][1]
     if chosen_text.strip() == "" or rejected_text.strip() == "":
         return _Drop.EMPTY
-    if chosen_text == rejected_text:
+    if chosen_text.strip() == rejected_text.strip():
         return _Drop.IDENTICAL
     row = PreferenceRow(
         prompt=chosen_turns[:-1],
@@ -437,7 +440,8 @@ def write_dataset_run(config: TrainingConfig, loaded: LoadedPreferences) -> Path
     """Write ``dataset_run_record`` to ``{output_dir}/run.json``.
 
     The write is a temp file in that directory, an ``fsync``, and
-    ``os.replace``. Keys are sorted. The CLI does not call this.
+    ``os.replace``. Keys are sorted. The commands do not call this. They
+    put ``dataset_run_record`` inside their own ``run.json``.
     """
     if not isinstance(config, TrainingConfig):
         raise TypeError(f"config must be TrainingConfig, got {type(config).__name__}")

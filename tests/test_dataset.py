@@ -254,31 +254,33 @@ def test_drop_reasons_are_counted_once() -> None:
 
 
 def test_identical_completions_are_dropped() -> None:
-    """Equal final assistant turns are counted and left out of both sets.
+    """Final assistant turns that match after ``str.strip`` are one drop each.
 
-    Seed 0 of three indexes is [0, 2, 1]. Index 0 is the equal pair.
-    ``yes`` and ``yes `` differ, so that row is kept and its text is not stripped.
+    Seed 0 of four indexes is [2, 0, 1, 3]. Index 2 is ``yes`` against
+    ``yes ``, and index 0 is ``yes`` against ``yes``. Both are identical
+    once stripped. Under the old exact ``==`` the spaced pair was kept and
+    taught only a trailing space. A kept row's text is still not stripped.
     """
     tokenizer = _tokenizer()
     rows = [
         _pair("same", "yes", "yes"),
-        _pair("other", "yes", "no"),
+        _pair("other", " yes", "no"),
         _pair("spaced", "yes", "yes "),
+        _pair("beta", "yes", "no"),
     ]
     loaded = _load(rows, tokenizer, slice_size=1, held_out_size=1, seed=0)
-    assert loaded.identical == 1
+    assert loaded.identical == 2
     assert loaded.empty_completion == 0
     assert loaded.unparsed == 0
     assert loaded.mismatched_prefix == 0
     assert loaded.over_length == 0
-    assert loaded.rows_seen == 3
-    assert loaded.rows_examined == 3
-    assert [row.prompt[0][1] for row in loaded.train] == ["spaced"]
-    assert [row.prompt[0][1] for row in loaded.held_out] == ["other"]
-    spaced = loaded.train[0]
-    assert spaced.chosen == "yes"
-    assert spaced.rejected == "yes "
-    assert "same" not in [row.prompt[0][1] for row in (*loaded.train, *loaded.held_out)]
+    assert loaded.rows_seen == 4
+    assert loaded.rows_examined == 4
+    assert [row.prompt[0][1] for row in loaded.train] == ["other"]
+    assert [row.prompt[0][1] for row in loaded.held_out] == ["beta"]
+    assert loaded.train[0].chosen == " yes"
+    kept = {row.prompt[0][1] for row in (*loaded.train, *loaded.held_out)}
+    assert kept.isdisjoint({"same", "spaced"})
 
 
 def test_empty_or_whitespace_completions_are_dropped() -> None:

@@ -18,6 +18,8 @@ import pytest
 import torch
 from torch.optim import AdamW
 
+from rlpost.batching import string_completions
+from rlpost.provenance import TINY_SOURCE
 from rlpost.repro import seed_everything
 from rlpost.sft_engine import TINY_SFT_ROWS, run_sft_training, tiny_sft_config
 from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm
@@ -95,7 +97,20 @@ class TestRunSftTraining:
             lr=config.optimization.learning_rate,
             weight_decay=config.optimization.weight_decay,
         )
-        run_sft_training(model, optimizer, config, N, TINY_SFT_ROWS, TinyCharTokenizer())
+        run_sft_training(
+            model,
+            optimizer,
+            config,
+            N,
+            TINY_SFT_ROWS,
+            string_completions(
+                TinyCharTokenizer(),
+                max_length=config.dataset.max_seq_length,
+                pad_token_id=0,
+            ),
+            eval_rows=TINY_SFT_ROWS,
+            source=TINY_SOURCE,
+        )
         assert calls == [SEED]
 
 
@@ -163,7 +178,14 @@ class TestTrainSftCommand:
             "metrics",
             "seed",
             "step",
+            "eval_rows",
+            "provenance",
+            "source",
         }
+        assert full_run["source"] == {"kind": "tiny"}
+        assert full_run["eval_rows"] == len(TINY_SFT_ROWS)
+        assert full_run["provenance"]["device"] == "cpu"
+        assert full_run["provenance"]["dtype"] == "float32"
 
         full_policy = _state(full_ckpt, "policy")
         resume_policy = _state(half_ckpt, "policy")

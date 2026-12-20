@@ -8,7 +8,6 @@ Tests validate:
 - KL divergence estimation
 - Adaptive KL control
 - Metric computation (explained variance, etc.)
-- W&B logging integration
 """
 
 import math
@@ -432,7 +431,6 @@ class TestTrainStep:
     def test_train_step_updates_weights(self) -> None:
         """Verify train_step actually updates model weights."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         policy.train()
         value = _TokenValue()
@@ -458,7 +456,6 @@ class TestTrainStep:
     def test_train_step_returns_metrics(self) -> None:
         """Verify train_step returns finite metrics from a causal LM."""
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(2)
         policy.train()
         value = _TokenValue()
@@ -489,7 +486,6 @@ class TestTrainStep:
         under ``no_grad``, and the KL detaches ``log p_ref``.
         """
         config = TrainingConfig.toy_mode()
-        config.log_to_wandb = False
         policy = tiny_causal_lm(0)
         policy.train()
         value = _TokenValue()

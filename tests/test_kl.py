@@ -60,7 +60,6 @@ def _kl(p: torch.Tensor, q: torch.Tensor) -> torch.Tensor:
 
 def _trainer(estimator: str) -> PPOTrainer:
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     config.alignment.kl_estimator = estimator
     policy = torch.nn.Linear(1, 1)
     value = torch.nn.Linear(1, 1)

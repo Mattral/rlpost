@@ -11,12 +11,12 @@ The repository was formerly [Improving-LLM-Models-with-RLHF-PPO-DPO](https://git
 
 Unit-tested on CPU. No GPU benchmark yet.
 
-Check on 2026-12-10, Python 3.12.3, torch 2.15.0+cpu, `.venv`:
+Check on 2026-12-20, Python 3.12.3, torch 2.15.0, `.venv`. The CPU wheel index was not reachable from that machine, so torch is the PyPI build (`2.15.0+cu132`), run on CPU with no GPU present. That machine is not the one behind the earlier counts, so the time is not comparable to them.
 
-- `pytest --collect-only -q` collects 277 tests. The per-file counts sum to 277.
-- `pytest -q` exits 0 and prints 277 progress marks. `/usr/bin/time` reported 105.78s.
+- `pytest --collect-only -q` collects 300 tests. The per-file counts sum to 300.
+- `pytest -q` exits 0 and prints 300 progress marks. The shell clock around that command read 198.3s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
-- Two `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split.
+- Three `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split. One would run `run-dpo` on both.
 
 Recount after you change tests:
 
@@ -31,14 +31,16 @@ There is no coverage number in this README. A green coverage run has not been re
 | Path | What it is |
 | --- | --- |
 | `src/rlpost/config.py` | Pydantic configs. `TrainingConfig.toy_mode()` and `from_yaml`. Tested in `tests/test_config.py`. |
-| `src/rlpost/hf_load.py` | `load_policy`: a pinned causal LM, chat-template prompt ids, dropout off, and a frozen reference copy. Offline tests in `tests/test_hf_load.py`. The commands do not call it yet. |
+| `src/rlpost/hf_load.py` | `load_policy`: a pinned causal LM, chat-template prompt ids, dropout off, and a frozen reference copy. Offline tests in `tests/test_hf_load.py`. `train-sft`, `train-reward`, and `run-dpo` call it with `--model`. |
 | `src/rlpost/ops.py` | `gather_logprobs`: logits at position `t` score token `t+1`. Shape `[B, T, V]` in, `[B, T-1]` out. `response_token_mask` marks generated response tokens in that layout. `clip_gradients` clips when `max_grad_norm` is positive and leaves the gradients alone when it is `0`. |
 | `src/rlpost/ppo_engine.py` | The only PPO implementation: `PPOTrainer`. GAE, a clipped policy loss, a value loss (unclipped unless `value_clip` is set), entropy, and a per-token KL (default `k2`). Losses and advantages use the response-token mask. `train_step` uses `gather_logprobs`. |
-| `src/rlpost/dpo_engine.py` | `DPOTrainer`. `run-dpo --tiny` calls it. |
-| `src/rlpost/sft_engine.py` | Completion-token SFT. `train-sft --tiny` trains `tiny_lm` on CPU. |
-| `src/rlpost/reward_engine.py` | Bradley-Terry reward model. `train-reward --tiny` trains a tiny scorer on CPU. |
-| `src/rlpost/dataset.py` | HH-RLHF preference loader. Indexes are shuffled, then parsed until the slice and the held-out set are full. Unparsed rows, mismatched prefixes, empty completions, identical completions, and over-length rows are dropped. The commands do not call it yet. |
-| `src/rlpost/cli.py` | Four Typer commands. Each `--tiny` path trains on CPU. See below. |
+| `src/rlpost/dpo_engine.py` | `DPOTrainer` and `run_dpo_training`. `run-dpo` calls them. |
+| `src/rlpost/sft_engine.py` | Completion-token SFT. `train-sft` calls `run_sft_training`. |
+| `src/rlpost/reward_engine.py` | Bradley-Terry reward model, and `CausalLMRewardModel` for a loaded policy. `train-reward` calls `run_reward_training`. |
+| `src/rlpost/batching.py` | Collators. The string ones serve `--tiny`. The chat-template ones serve `--model`. |
+| `src/rlpost/provenance.py` | The git SHA and dirty flag, library versions, device, dtype, model, and dataset that `run.json` records. |
+| `src/rlpost/dataset.py` | HH-RLHF preference loader. Indexes are shuffled, then parsed until the slice and the held-out set are full. Unparsed rows, mismatched prefixes, empty completions, identical completions, and over-length rows are dropped. `train-sft`, `train-reward`, and `run-dpo` call it with `--dataset`. |
+| `src/rlpost/cli.py` | Four Typer commands. Each `--tiny` path trains on CPU. Three of them also take `--model`, `--dataset`, and `--config`. See below. |
 | `train.py` | Exits with status 2. It does not call `PPOTrainer`. |
 | `configs/` | YAML for a toy run and a default run. |
 
@@ -113,7 +115,24 @@ python -m rlpost.cli run-dpo --tiny --steps 2 --output-dir ./outputs/dpo-tiny
 
 `run-dpo --tiny` builds one tiny Llama and freezes a copy of that initial policy as the reference. It tokenizes a fixed list of preference strings and takes `--steps` updates on CPU. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. At step 0 the loss is ln 2, within absolute tolerance `1e-6`, and the margin is 0. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Weights match with `torch.equal`.
 
-`TrainingConfig.toy_mode()` sets the policy id to `distilgpt2` and leaves `policy_model_revision` empty. `load_policy` rejects that empty revision. The dataset id is `Anthropic/hh-rlhf` at commit `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`. That SHA is the Hugging Face dataset API `sha`, looked up on 2026-12-10. The stored slice is 1024 and the held-out set is 128. The batch size is 8 and `max_seq_length` is 256. `TrainingConfig.default_config()` names `Qwen/Qwen2.5-0.5B-Instruct` at commit `7ae557604adf67be50417f59c2c2f167def9a775` (model API `sha`, looked up on 2026-11-30) and the same dataset pin, slice, and held-out size. Its `max_seq_length` is 512. The commands do not call `load_policy` or `load_preferences` yet. There is no reference model id. The reference is a frozen copy of the policy. Those are stored defaults. They are not a measured run.
+### A pinned model and HH-RLHF
+
+```bash
+python -m rlpost.cli run-dpo --model Qwen/Qwen2.5-0.5B-Instruct --dataset Anthropic/hh-rlhf \
+  --config configs/default.yaml --steps 2 --output-dir ./outputs/dpo-qwen
+```
+
+`train-sft`, `train-reward`, and `run-dpo` take `--model`, `--dataset`, and `--config` instead of `--tiny`. The three go together. `--model` replaces `policy_model_id` and `--dataset` replaces `dataset_name` in the YAML. The revision pins, the dtype, the split, the slice sizes, `max_seq_length`, and the optimizer come from the YAML. `--seed` and `--batch-size` replace the YAML values only when passed. The model loads through `load_policy`, with dropout off. The rows load through `load_preferences`.
+
+SFT trains on the chat-template prompt plus the chosen completion. The prompt tokens are not targets. The reward model is the loaded policy's transformer body with a linear head on the last attended token. DPO's reference is a frozen copy of the loaded policy. `data_loss_before` and `data_loss_after` for SFT, and the margins for the reward model, are measured on the held-out set.
+
+`run.json` records `provenance` and `source`. `provenance` is the git SHA and dirty flag of the checkout that holds the package, the torch, transformers, and trl versions, and the device and dtype of the parameters. `source` is the model id, revision, and dtype, whether the id is a local directory, and the dataset record: id, revision, split, sizes, seed, `max_seq_length`, `rows_seen`, `rows_examined`, and every drop count. A local directory does not check the revision, so for a local id that field is what was passed.
+
+The offline tests save a tiny Llama with `attention_dropout` 0.5 and write HH-format rows to a temp directory. Each command takes 4 steps in one process and 2 plus 2 across fresh processes. Losses and metrics match with `==`. Weights match with `torch.equal`. The first `run-dpo` loss is ln 2 within `1e-6`. The run on Qwen and HH-RLHF is `@pytest.mark.slow` and was not run. `run-ppo` does not take `--model` yet. That is S0.11e-c2 in [ROADMAP.md](ROADMAP.md).
+
+### Stored configs
+
+`TrainingConfig.toy_mode()` sets the policy id to `distilgpt2` and leaves `policy_model_revision` empty. `load_policy` rejects that empty revision. The dataset id is `Anthropic/hh-rlhf` at commit `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`. That SHA is the Hugging Face dataset API `sha`, looked up on 2026-12-10. The stored slice is 1024 and the held-out set is 128. The batch size is 8 and `max_seq_length` is 256. `TrainingConfig.default_config()` names `Qwen/Qwen2.5-0.5B-Instruct` at commit `7ae557604adf67be50417f59c2c2f167def9a775` (model API `sha`, looked up on 2026-11-30) and the same dataset pin, slice, and held-out size. Its `max_seq_length` is 512. `configs/default.yaml` holds the same values, and `--config configs/default.yaml` reads them. There is no reference model id. The reference is a frozen copy of the policy. Those are stored defaults. They are not a measured run.
 
 ## Install
 
@@ -125,7 +144,7 @@ pip install -e ".[test]"
 
 `[test]` pins pytest 9.2.0, ruff 0.17.3, and TRL 1.17.1. Nothing imports peft, so there is no `[lora]` extra. The package does not import accelerate and does not declare a `[train]` extra. `requirements-cpu.txt` still pins `accelerate==1.15.0` because TRL requires it. The CPU job installs `.[test]` under that lock and the CPU torch index. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-The measured-scope check above used `.venv` (Python 3.12.3, torch 2.15.0+cpu). Pytest imported `rlpost` from `src/rlpost` through the editable install already in that virtualenv. The check did not run `pip install`.
+The measured-scope check above used a fresh `.venv` (Python 3.12.3). It was built with `uv pip install -e ".[test]"` under `requirements-cpu.txt`, with the torch line changed to `torch==2.15.0` because the CPU wheel index was not reachable. Every other pin was the lock's. Pytest imported `rlpost` from `src/rlpost` through that editable install.
 
 ## Layout
 

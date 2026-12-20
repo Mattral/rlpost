@@ -30,7 +30,6 @@ ATOL = 1e-6
 
 def _trainer(epsilon: float, value_coef: float, value_clip: float | None) -> PPOTrainer:
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     config.alignment.ppo_epsilon = epsilon
     config.alignment.value_loss_coefficient = value_coef
     config.alignment.value_clip = value_clip

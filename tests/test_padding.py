@@ -152,7 +152,6 @@ def test_mixed_batch_logits_match_the_unpadded_row() -> None:
     reference = _RecordingLM(tiny_causal_lm(1).eval())
     value = _ZeroValue()
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     optimizer = torch.optim.Adam(
         list(policy.parameters()) + list(value.parameters()),
         lr=1e-3,
@@ -287,7 +286,6 @@ def test_ratio_is_one_at_the_first_step_when_temperature_is_not_one() -> None:
     """
     temperature = 0.5
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     config.alignment.temperature = temperature
     policy = tiny_causal_lm(0).eval()
     value = _ZeroValue()
@@ -370,7 +368,6 @@ def test_rollout_sampled_at_another_temperature_cannot_train() -> None:
     assert generated.temperature == 0.7
 
     config = TrainingConfig.toy_mode()
-    config.log_to_wandb = False
     assert config.alignment.temperature == 1.0
     value = _ZeroValue()
     optimizer = torch.optim.Adam(

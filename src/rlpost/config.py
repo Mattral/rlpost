@@ -385,7 +385,6 @@ class TrainingConfig(BaseConfig):
         output_dir: Directory for checkpoints, logs, and outputs.
         seed: Random seed for reproducibility.
         checkpoint_path: File path of the training checkpoint. None writes none.
-        log_to_wandb: Enable Weights & Biases logging.
         model: Model ids.
         optimization: Learning rate, weight decay, and the gradient clip.
         alignment: RLHF/DPO hyperparameters.
@@ -408,10 +407,6 @@ class TrainingConfig(BaseConfig):
             "Set a path on Google Drive for a Colab run, or a path on a "
             "Modal Volume. This repo does not mount either one."
         ),
-    )
-    log_to_wandb: bool = Field(
-        default=True,
-        description="Enable Weights & Biases experiment logging",
     )
     model: ModelConfig = Field(
         default_factory=ModelConfig,
@@ -498,7 +493,6 @@ class TrainingConfig(BaseConfig):
         return cls(
             output_dir="./outputs/toy_run",
             seed=42,
-            log_to_wandb=True,
             model=ModelConfig(
                 policy_model_id="distilgpt2",
                 policy_model_revision="",
@@ -544,12 +538,13 @@ class TrainingConfig(BaseConfig):
         from the Hugging Face model API, looked up on 2026-11-30. That
         response's ``lastModified`` was 2024-09-25T12:32:56Z, and the
         model was not gated. This is a stored default. It is not a
-        measured run. Nothing in the commands calls ``load_policy`` on
-        it yet. The dataset id is ``Anthropic/hh-rlhf`` at
+        measured run. ``train-sft``, ``train-reward``, and ``run-dpo``
+        read it when given ``--config configs/default.yaml``. The dataset id is ``Anthropic/hh-rlhf`` at
         ``HH_RLHF_REVISION``, looked up on 2026-12-10. The stored slice
         is ``HH_RLHF_SLICE_SIZE`` and the held-out set is
-        ``HH_RLHF_HELD_OUT_SIZE``. The commands do not call
-        ``load_preferences`` yet. There is no reference model id.
+        ``HH_RLHF_HELD_OUT_SIZE``. The same three commands pass it to
+        ``load_preferences``. ``run-ppo`` reads neither yet. There is no
+        reference model id.
 
         Returns:
             TrainingConfig.
@@ -557,7 +552,6 @@ class TrainingConfig(BaseConfig):
         return cls(
             output_dir="./outputs/rlpost_default_run",
             seed=42,
-            log_to_wandb=True,
             model=ModelConfig(
                 policy_model_id="Qwen/Qwen2.5-0.5B-Instruct",
                 policy_model_revision="7ae557604adf67be50417f59c2c2f167def9a775",
