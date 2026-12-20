@@ -1126,6 +1126,7 @@ Cover:
   S0.11e-c wires both into the four commands and uses the stored PPO
   reference log-probs. S0.11e-a is done on `feat/S0.11e-a-model-load`.
   The four `--tiny` commands still do not call the loader.
+- 2026-12-20: S0.11e-c is split into S0.11e-c1 (SFT, reward, DPO) and S0.11e-c2 (PPO). S0.11e-c1 is done on `feat/S0.11e-c1-wiring`. `train-sft`, `train-reward`, and `run-dpo` take `--model`, `--dataset`, and `--config`.
 
 ### [x] S0.11a DPO batched collation and `run-dpo`
 - Depends on: S0.8.
@@ -1811,8 +1812,9 @@ Cover:
     test that only the adapter weights change. That is not part of
     S0.11e-a, S0.11e-b, S0.11e-c1, or S0.11e-c2.
 
-### [ ] S0.11e-c1 Wire the loaders into SFT, the reward model, and DPO
+### [x] S0.11e-c1 Wire the loaders into SFT, the reward model, and DPO
 - Depends on: S0.11e-a and S0.11e-b.
+- Branch: `feat/S0.11e-c1-wiring`.
 - `train-sft`, `train-reward`, and `run-dpo` take `--model` (through
   `load_policy`) and `--dataset` (through `load_preferences`), and keep
   `--tiny`.
@@ -1866,6 +1868,118 @@ Cover:
     exact strings, so `yes` and `yes ` count as a valid pair. That
     pair only teaches a trailing space. Compare stripped text. This
     item does that.
+  - 2026-12-20. The commands are `train-sft`, `train-reward`, and
+    `run-dpo`. The review's `run-sft` is `train-sft`. Each takes
+    `--tiny`, or `--model`, `--dataset`, and `--config` together.
+    Any other mix raises `typer.BadParameter` before a model is built
+    and writes no `run.json`. `--config` is a `TrainingConfig` YAML.
+    It was added because the revision pins, the dtype, the split, the
+    slice sizes, `max_seq_length`, and the optimizer have to come from
+    somewhere, and a flag per field would duplicate the config.
+    `--model` replaces `policy_model_id` and `--dataset` replaces
+    `dataset_name`. Everything else stays as the YAML has it.
+    `--seed` and `--batch-size` now default to `None`. With `--tiny`
+    that is 42 and 4, as before. With `--model` it is the YAML value.
+    No config field was added. `extra="forbid"` is unchanged.
+  - 2026-12-20. One training path per method. `run_sft_training`,
+    `run_reward_training`, and `run_dpo_training` take the rows and a
+    collator from `src/rlpost/batching.py`. `--tiny` passes
+    `string_completions` or `string_pairs`, which call the same
+    `collate_completions` / `collate_preference_pairs` as before.
+    `--model` passes `chat_completions` or `chat_pairs`, which call
+    `collate_chat_completions`. The loops no longer take a tokenizer.
+    `run_dpo_training` calls `train_token_step` on the collated batch.
+    The string `train_step` is unchanged and still tested. Batches are
+    `repro.sample_batch_indices`, the same three RNG draws the three
+    per-engine samplers made. Those samplers are deleted.
+  - 2026-12-20. SFT trains on the chat-template prompt plus the
+    chosen completion. The rejected completion is not read.
+    `data_loss_before` and `data_loss_after` are now measured on
+    `eval_rows`: every tiny row with `--tiny`, the held-out set with
+    `--model`. The NLL is summed over every completion token and
+    divided by their count, in batches of `dataset.batch_size`, so it
+    does not depend on the batch split. The reward margins use the
+    same rows. `run.json` gains `eval_rows`, the count.
+  - 2026-12-20. The reward model for `--model` is
+    `CausalLMRewardModel` in `reward_engine.py`. It runs the loaded
+    policy's `base_model` (no LM head, so no `[B, T, V]` logits) and
+    applies a `hidden_size -> 1` head to the last attended token of
+    each right-padded row. For a kept chat row that token is the turn
+    ending. The head is built with `nn.utils.skip_init`. Its weight is
+    `N(0, 1/hidden_size)` from a `torch.Generator` seeded with
+    `TrainingConfig.seed`, and the bias is 0. A test caught that a
+    plain `nn.Linear` drew from the global torch RNG before the
+    overwrite. Both the backbone and the head are in the `reward`
+    checkpoint. S0.11e-c2 loads that file for PPO.
+  - 2026-12-20. `run-dpo --model` passes the reference `load_policy`
+    froze. A fresh `run_dpo_training` replaces it with a copy taken
+    after `seed_everything`, as on the tiny path. `train-sft` and
+    `train-reward` do not use the reference. The CLI drops it, but
+    `load_policy` still makes it, so a load briefly holds two copies
+    of the weights. Not measured. Worth a `load_policy` option before
+    the 0.5B run on the L4 if memory is tight.
+  - 2026-12-20. `run.json` has `provenance` and `source` on both
+    paths. `provenance` is `git_sha` and `git_dirty` from
+    `git rev-parse HEAD` and `git status --porcelain` in the
+    package's own directory, the torch, transformers, and trl versions
+    from `importlib.metadata`, and the device and dtype of the first
+    parameter. `git_dirty` counts untracked files `.gitignore` does
+    not cover. Outside a checkout both git fields are `None`. trl is a
+    test extra, so its version is `None` when it is not installed.
+    `source` is `{"kind": "tiny"}`, or the model id, revision, dtype,
+    `model_is_local_dir`, and `dataset_run_record` with every drop
+    counter and `rows_examined`. `from_pretrained` does not check a
+    revision against a local directory. For a local id the recorded
+    revision is what was passed. `write_dataset_run` is still not
+    called by the commands. Its record is nested under `source`.
+  - 2026-12-20. A local directory works for `--dataset` with no new
+    code: `load_hub_split` passes it to `load_dataset` with the split
+    and the revision, and `data_files` only for the HH-RLHF id. The
+    offline tests use `tmp_path/data/train.jsonl`.
+  - 2026-12-20. The identical check is
+    `chosen_text.strip() == rejected_text.strip()`. The test that
+    asserted `yes` against `yes ` was kept now asserts it is dropped.
+  - 2026-12-20. Tests. `tests/test_hf_cli.py` saves a tiny Llama with
+    `attention_dropout` 0.5 and writes ten HH-format rows: eight
+    usable, one multi-turn, one identical after stripping, and one
+    past `max_seq_length` 64. With seed 7 the walk examines all ten,
+    keeps six for the slice and two held out, and counts one
+    `identical` and one `over_length`. The test also checks the record
+    against `load_preferences` run in its own process. For each of the
+    three commands, one process takes 4 steps, another takes 2 and
+    writes a checkpoint, and a fresh process resumes for 2 more.
+    Losses and metrics use `==`. Weights use `torch.equal`. The first
+    `run-dpo` loss is ln 2 within `1e-6`, so dropout is off on that
+    path. The resumed SFT `data_loss_before` equals the half run's
+    `data_loss_after`, and the same for the reward margin. The SFT
+    held-out NLL falls over 4 steps at learning rate `1e-2`. That rate
+    is set in the test YAML and is not tuned. `tests/test_batching.py`
+    covers the collators, `sample_batch_indices`, and the reward head.
+    `tests/test_provenance.py` builds a git repository in `tmp_path`.
+    The Qwen plus HH-RLHF `run-dpo` test is `@pytest.mark.slow` and
+    was not run.
+  - 2026-12-20. Open, not changed here. `log_to_wandb` is read by
+    DPO and PPO only. `run_sft_training` and `run_reward_training` do
+    not read it, and both YAML files set it to true, so with
+    `--config` it does nothing on those two commands. Nothing in
+    `src/` calls `wandb.init`. With wandb installed, `run-dpo --model`
+    on a YAML with `log_to_wandb: true` would call `wandb.log` with no
+    run. The test YAML sets it false. Settle this before S0.10 or
+    S1.2: wire it into all three loops with an init, or set the YAML
+    files to false.
+  - Pytest on 2026-12-20, `.venv`, Python 3.12.3: 301 passed.
+    `pytest --collect-only -q` lists per-file counts that sum to 301.
+    `pytest -q` exited 0 and printed 301 progress marks. The shell
+    clock around it read 188.1s. Ruff check and ruff format check
+    pass. That run was in a cloud container, not the i9. The CPU
+    wheel index was not reachable there, so torch was the PyPI
+    `2.15.0` build (`+cu132`) on CPU. Every other pin was
+    `requirements-cpu.txt`. The same tree on `main` gave 277 passed
+    in 139.5s on that machine, so the 24 new tests cost about 49s.
+    Most of that is nine fresh `--model` processes. CI runs the
+    `+cpu` wheel. Three tests are `@pytest.mark.slow` and were not
+    run: the Qwen download, the HH-RLHF download, and `run-dpo` on
+    both.
 
 ### [ ] S0.11e-c2 Wire the loaders into PPO
 - Depends on: S0.11e-c1, because PPO needs a reward model from
@@ -2213,3 +2327,5 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-11-30 · S0.11e-a · `DPOTrainer` requires the policy, the reference, and the tokenizer. `load_policy` is the only `from_pretrained` in `src/`. `reference_model_id` is removed. `default.yaml` pins `Qwen/Qwen2.5-0.5B-Instruct` at `7ae557604adf67be50417f59c2c2f167def9a775`, the Hub `sha` looked up on 2026-11-30. Over-length dataset rows are S0.11e-b: drop or flag them, do not silently truncate the EOS. 257 passed. · 5e848c3
 - 2026-12-10 · S0.11e-b · `load_preferences` parses `Anthropic/hh-rlhf` at `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`, the dataset API `sha` looked up on 2026-12-10. Mismatched prefixes and over-length rows are dropped and counted. The train slice and the held-out set are one seeded shuffle. `dataset_size` is removed. The CLI does not call the loader. 274 passed. The slow Hub download was not run. · ffb07e2
 - 2026-12-10 · S0.11e-b · Identical completions and empty or whitespace-only completions are dropped and counted. Indexes are shuffled before parsing, and parsing stops once the slice and the held-out set are full. Drop counts cover the examined rows only. 277 passed. The slow Hub download was not run. · 778067e
+- 2026-12-20 · S0.11e-c · Split into S0.11e-c1 (SFT, reward, and DPO wiring) and S0.11e-c2 (PPO: the reward model from a train-reward output and the stored reference log-probs). · 136f2c9
+- 2026-12-20 · S0.11e-c1 · `train-sft`, `train-reward`, and `run-dpo` take `--model`, `--dataset`, and `--config`. One loop per method with a collator. `run.json` records git, versions, device, dtype, the model pin, and the dataset record. The identical check strips. 301 passed. The slow Qwen and HH-RLHF tests were not run. · b87bab6

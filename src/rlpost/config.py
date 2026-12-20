@@ -544,12 +544,13 @@ class TrainingConfig(BaseConfig):
         from the Hugging Face model API, looked up on 2026-11-30. That
         response's ``lastModified`` was 2024-09-25T12:32:56Z, and the
         model was not gated. This is a stored default. It is not a
-        measured run. Nothing in the commands calls ``load_policy`` on
-        it yet. The dataset id is ``Anthropic/hh-rlhf`` at
+        measured run. ``train-sft``, ``train-reward``, and ``run-dpo``
+        read it when given ``--config configs/default.yaml``. The dataset id is ``Anthropic/hh-rlhf`` at
         ``HH_RLHF_REVISION``, looked up on 2026-12-10. The stored slice
         is ``HH_RLHF_SLICE_SIZE`` and the held-out set is
-        ``HH_RLHF_HELD_OUT_SIZE``. The commands do not call
-        ``load_preferences`` yet. There is no reference model id.
+        ``HH_RLHF_HELD_OUT_SIZE``. The same three commands pass it to
+        ``load_preferences``. ``run-ppo`` reads neither yet. There is no
+        reference model id.
 
         Returns:
             TrainingConfig.

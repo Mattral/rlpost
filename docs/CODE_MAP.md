@@ -52,7 +52,7 @@ Tests: `tests/test_repro.py`, `tests/test_determinism.py`. The loops are `tests/
 
 The reference is `frozen_reference_copy` of the policy, taken after dropout is disabled. The two modules are not the same object. The copy is in `eval` and `requires_grad` is false.
 
-The four commands do not call `load_policy`. `src/` calls `from_pretrained` only inside `load_policy`. `DPOTrainer` requires the policy, the reference, and the tokenizer. See [S0.11e-c](../ROADMAP.md#s011e-c-wire-the-loaders-into-the-commands).
+`train-sft`, `train-reward`, and `run-dpo` call `load_policy` when given `--model`. `run-ppo` does not. `src/` calls `from_pretrained` only inside `load_policy`. `DPOTrainer` requires the policy, the reference, and the tokenizer. See [S0.11e-c1](../ROADMAP.md#s011e-c1-wire-the-loaders-into-sft-the-reward-model-and-dpo).
 
 Status: tested on CPU without the network. A tiny Llama is saved with `save_pretrained` and `attention_dropout` 0.5. Two `train()` forwards of that file disagree. After `load_policy` the attention dropout is 0, those two forwards agree, `train_token_step` loss is ln 2 within absolute tolerance 1e-6, and a fresh load's first PPO ratio is 1 with `kl_divergence` 0.0. The completion mask is 0 on the chat-template prompt. One `@pytest.mark.slow` test would download `Qwen/Qwen2.5-0.5B-Instruct` at revision `7ae557604adf67be50417f59c2c2f167def9a775` and check that the turn token is `<|im_end|>`. The default command does not collect it, and it was not run.
 
@@ -60,7 +60,7 @@ Tests: `tests/test_hf_load.py`. See [S0.11e-a](../ROADMAP.md#s011e-a-model-and-t
 
 ## `src/rlpost/dataset.py`
 
-`load_preferences` reads rows whose `chosen` and `rejected` cells are HH-RLHF transcripts. `parse_hh_transcript` splits on `\n\nHuman: ` and `\n\nAssistant: `. Contents are not stripped. The prompt is every turn except the last assistant turn. `chosen` and `rejected` are that last turn's text. A row that does not parse is counted as `unparsed`. A parsed row whose prompt turns differ is `mismatched_prefix`. An empty or whitespace-only completion is `empty_completion`. Identical final assistant text is `identical`. A row is only one of those counts, and the length check is a fifth count, `over_length`. Drop counts cover the examined rows only. There is no training `DataLoader`. `get_dataloader` and `IgnorePaddingLabelCollator` were deleted with the Hugging Face SFT path.
+`load_preferences` reads rows whose `chosen` and `rejected` cells are HH-RLHF transcripts. `parse_hh_transcript` splits on `\n\nHuman: ` and `\n\nAssistant: `. Contents are not stripped. The prompt is every turn except the last assistant turn. `chosen` and `rejected` are that last turn's text. A row that does not parse is counted as `unparsed`. A parsed row whose prompt turns differ is `mismatched_prefix`. An empty or whitespace-only completion is `empty_completion`. Final assistant texts that are equal after `str.strip` are `identical`, so `yes` against `yes ` is dropped. Kept text is not stripped. A row is only one of those counts, and the length check is a fifth count, `over_length`. Drop counts cover the examined rows only. There is no training `DataLoader`. `get_dataloader` and `IgnorePaddingLabelCollator` were deleted with the Hugging Face SFT path.
 
 `load_hub_split` downloads one split and does not tokenize. For `Anthropic/hh-rlhf` it passes `data_files` for `harmless-base`, `helpful-base`, `helpful-online`, and `helpful-rejection-sampled`. `red-team-attempts` is not in that list. The official split must be `train` or `test`. Any other dataset id is passed through with the split and the revision only. `preprocessing_num_workers` is `num_proc` when it is above 0, and it is omitted at 0. `trust_remote_code` is not passed. The revision must be a 40-character lowercase SHA. `main` raises before `load_dataset`.
 
@@ -68,7 +68,7 @@ Tests: `tests/test_hf_load.py`. See [S0.11e-a](../ROADMAP.md#s011e-a-model-and-t
 
 `max_seq_length` drops a row whose unsliced chat-template prompt, chosen completion, or rejected completion is longer than that limit. A row of exactly that length is kept. The comparison is `>`. Token ids are not stored. `collate_chat_completions` still slices with `[:max_length]`. `prompts` returns the prompt messages for `train` or `held_out` and does not include the final completion.
 
-`write_dataset_run` writes `{output_dir}/run.json` with the dataset id, revision, split, sizes, seed, `max_seq_length`, `rows_seen`, `rows_examined`, and the five drop counts. Drop counts cover the examined rows only. The write is a temp file, an `fsync`, and `os.replace`. The four commands do not call `load_preferences` or this writer. `--tiny` still uses `TINY_DPO_PAIRS` and `TINY_PPO_PROMPTS`.
+`write_dataset_run` writes `{output_dir}/run.json` with the dataset id, revision, split, sizes, seed, `max_seq_length`, `rows_seen`, `rows_examined`, and the five drop counts. Drop counts cover the examined rows only. The write is a temp file, an `fsync`, and `os.replace`. The commands do not call this writer. `train-sft`, `train-reward`, and `run-dpo` call `load_preferences` when given `--dataset` and put `dataset_run_record` inside their own `run.json`. `--tiny` still uses the fixed string lists. `run-ppo` does not call the loader.
 
 `dataset_size` is gone. A YAML file that sets it raises. The old loader's JSONL cache and its 1,000-row toy download are gone with it.
 
@@ -80,7 +80,7 @@ Tests: `tests/test_dataset.py`.
 
 `completion_cross_entropy(logits [B, T, V], input_ids [B, T], completion_mask [B, T])` is the mean NLL of the completion tokens. Logits at `t` score token `t+1`. The kept mask is `completion_mask[:, 1:]`. A prompt token is not a target. The logit on the last prompt position is kept when it predicts a completion token. An empty shifted mask raises. `T < 2` raises. `input_ids` must be int32 or int64.
 
-`run_sft_training` is the only SFT training path. It calls `seed_everything` once, optionally loads a checkpoint over the `policy` module, and takes completion-masked AdamW steps. The clip threshold is `optimization.max_grad_norm`. `0` skips the clip. The learning rate is constant. `{output_dir}/run.json` records the batch losses and the full-list completion NLL before and after the call. S0.11e-c wires `load_policy` and a dataset into this loop. The command still does not call the loader. The Hugging Face `SFTTrainer`, `sft_training_arguments`, and the module `__main__` block were deleted. That `train()` masked only padding, so prompt tokens were trained, and it did not call `seed_everything` or the checkpoint helpers.
+`run_sft_training` is the only SFT training path. It takes the rows and a collator from `batching.py`: `string_completions` for `--tiny`, `chat_completions` for `--model`. It calls `seed_everything` once, optionally loads a checkpoint over the `policy` module, and takes completion-masked AdamW steps. Each batch is `repro.sample_batch_indices` over the rows. The clip threshold is `optimization.max_grad_norm`. `0` skips the clip. The learning rate is constant. `{output_dir}/run.json` records the batch losses, the completion NLL of `eval_rows` before and after the call (every tiny row, or the held-out set), `provenance`, and `source`. That NLL is summed over every completion token and divided by their count, in batches of `dataset.batch_size`. The Hugging Face `SFTTrainer`, `sft_training_arguments`, and the module `__main__` block were deleted. That `train()` masked only padding, so prompt tokens were trained, and it did not call `seed_everything` or the checkpoint helpers.
 
 Status: the tiny loop and the completion mask are tested on CPU. See [S0.11c](../ROADMAP.md#s011c-sft-and-the-reward-model-on-tiny_lm).
 
@@ -90,9 +90,9 @@ Tests: `tests/test_sft_loss.py`, `tests/test_sft_cli.py`.
 
 `bradley_terry_loss(chosen_scores [B], rejected_scores [B])` is the mean of `-log sigmoid(r_chosen - r_rejected)`. Equal scores are `ln 2`. An empty tensor or a rank other than 1 raises. The training metric's accuracy is the fraction of rows with `chosen > rejected`.
 
-`run_reward_training` is the only reward training path. `tiny_reward_model` returns one score per row, shape `[B]`. The loop calls `seed_everything` once, optionally loads a checkpoint over the `reward` module, and takes Bradley-Terry AdamW steps. `0` for `max_grad_norm` skips the clip. The learning rate is constant. `{output_dir}/run.json` records the batch losses and the full-list margin before and after the call. S0.11e-c wires `load_policy` and a dataset into this loop. The command still does not call the loader. `RewardModelTrainer`, `load_reward_model_with_lora`, and the module `__main__` block were deleted. That `train()` downloaded a model id and did not call `seed_everything` or the checkpoint helpers.
+`run_reward_training` is the only reward training path. It takes the rows and a collator from `batching.py`: `string_pairs` for `--tiny`, `chat_pairs` for `--model`. `tiny_reward_model` returns one score per row, shape `[B]`. `CausalLMRewardModel` wraps a loaded causal LM: `base_model` gives the last hidden state, and a `hidden_size -> 1` head reads the last attended token of each right-padded row. The head weight is `N(0, 1/hidden_size)` from its own seeded `torch.Generator`, and the bias is 0. The global torch RNG is not touched. The loop calls `seed_everything` once, optionally loads a checkpoint over the `reward` module, and takes Bradley-Terry AdamW steps. `0` for `max_grad_norm` skips the clip. The learning rate is constant. `{output_dir}/run.json` records the batch losses, the margin of `eval_rows` before and after the call, `provenance`, and `source`. `RewardModelTrainer`, `load_reward_model_with_lora`, and the module `__main__` block were deleted. That `train()` downloaded a model id and did not call `seed_everything` or the checkpoint helpers.
 
-Status: the closed form, the strict-win fraction, the tiny separation check, and the fresh-process resume are tested on CPU. See [S0.11c](../ROADMAP.md#s011c-sft-and-the-reward-model-on-tiny_lm).
+Status: the closed form, the strict-win fraction, the tiny separation check, and the fresh-process resume are tested on CPU. `CausalLMRewardModel` is tested for right padding, the last-token read, and the seeded head in `tests/test_batching.py`, and through `train-reward --model` in `tests/test_hf_cli.py`. See [S0.11c](../ROADMAP.md#s011c-sft-and-the-reward-model-on-tiny_lm).
 
 Tests: `tests/test_reward_loss.py`, `tests/test_reward_cli.py`.
 
@@ -129,7 +129,7 @@ TRL 1.17.1 `DPOTrainer._compute_loss`, sigmoid loss, `label_smoothing` 0, `ld_al
 
 `train_token_step` calls `clip_gradients` with `optimization.max_grad_norm`. `0` skips the clip. It logs only when `config.log_to_wandb` is true and wandb imported. See [S0.11d](../ROADMAP.md#s011d-config-cleanup-and-dataloader-state).
 
-`DPOTrainer.__init__` requires `policy_model`, `reference_model`, and `tokenizer`. It does not call `from_pretrained`. `None` for any of the three raises `TypeError`. The same module for both models raises `ValueError`. `load_policy` is the only `from_pretrained` in `src/`. `PPOTrainer` already required its modules. The SFT engine, the reward engine, and the CLI have no `from_pretrained` and no `trust_remote_code`. The commands do not call `load_policy` yet. See [S0.11e-a](../ROADMAP.md#s011e-a-model-and-tokenizer-loading) and [S0.11e-c](../ROADMAP.md#s011e-c-wire-the-loaders-into-the-commands).
+`DPOTrainer.__init__` requires `policy_model`, `reference_model`, and `tokenizer`. It does not call `from_pretrained`. `None` for any of the three raises `TypeError`. The same module for both models raises `ValueError`. `load_policy` is the only `from_pretrained` in `src/`. `PPOTrainer` already required its modules. The SFT engine, the reward engine, and the CLI have no `from_pretrained` and no `trust_remote_code`. `run-dpo --model` calls `load_policy` and passes the policy, its frozen copy, and the tokenizer. `run_dpo_training` takes a collator from `batching.py` and calls `train_token_step`. See [S0.11e-a](../ROADMAP.md#s011e-a-model-and-tokenizer-loading) and [S0.11e-c](../ROADMAP.md#s011e-c-wire-the-loaders-into-the-commands).
 
 Status: the loss, the margin, the accuracy, `dpo_beta`, the completion-token sum, batched collation, the string `train_step`, and `run_dpo_training` are tested on CPU. `tests/test_clip.py` checks that `max_grad_norm=0` does not call `clip_grad_norm_`, and that `log_to_wandb` false does not call `wandb.log`.
 
@@ -238,17 +238,31 @@ Tests: `tests/test_dpo_engine.py`, `tests/test_dpo_cli.py`, `tests/test_ppo_cli.
 
 Typer commands. Importing the CLI does not import peft or accelerate. `train-sft` calls `run_sft_training`. `train-reward` calls `run_reward_training`. Those are the only SFT and reward training paths.
 
-`train-sft` requires `--tiny`. It builds `tiny_causal_lm(seed)` and an AdamW optimizer, then calls `run_sft_training` on `TINY_SFT_ROWS` with `TinyCharTokenizer`. Without `--tiny` it raises `typer.BadParameter` and writes nothing. `--output-dir` is required. `--steps` and `--batch-size` must be integers at least 1. `--resume` requires `--checkpoint`. The default seed is 42.
+`train-sft`, `train-reward`, and `run-dpo` take either `--tiny` or all three of `--model`, `--dataset`, and `--config`. Anything else raises `typer.BadParameter` before a model is built and writes nothing. `hf_run_config` loads the YAML, replaces `policy_model_id` with `--model` and `dataset_name` with `--dataset`, and keeps every pin and size from the file. `--seed` and `--batch-size` replace the YAML values only when passed. With `--tiny` they default to 42 and 4. `load_hf_run` calls `load_policy`, then `load_preferences` with that tokenizer, and builds `provenance.hf_source`. `--output-dir` is required. `--steps` must be an integer at least 1. `--resume` requires `--checkpoint`.
 
-`train-reward` requires `--tiny`. It builds `tiny_reward_model(seed)` and an AdamW optimizer, then calls `run_reward_training` on `TINY_REWARD_PAIRS`. The same flag rules apply.
+`train-sft --tiny` builds `tiny_causal_lm(seed)` and calls `run_sft_training` on `TINY_SFT_ROWS`. `train-sft --model` trains the loaded policy on the train slice, prompt plus chosen, and measures the held-out set.
+
+`train-reward --tiny` builds `tiny_reward_model(seed)` and calls `run_reward_training` on `TINY_REWARD_PAIRS`. `train-reward --model` wraps the loaded policy in `CausalLMRewardModel`.
 
 `run-ppo` requires `--tiny`. It builds `tiny_causal_lm(seed)`, `tiny_value_model(seed)`, and a frozen copy of the policy, then calls `run_ppo_training` on `TINY_PPO_PROMPTS`. That function copies the policy again on a fresh run and does not copy on resume. Without `--tiny` it raises `typer.BadParameter` and writes nothing. `--output-dir` is required. `--steps` and `--batch-size` must be integers at least 1. `--resume` requires `--checkpoint`. The default seed is 42.
 
-`run-dpo` requires `--tiny`. It builds `tiny_causal_lm(seed)`, freezes a deep copy as the reference, builds a `TinyCharTokenizer`, and calls `run_dpo_training` on `TINY_DPO_PAIRS`. That function copies the policy again on a fresh run. Without `--tiny` it raises `typer.BadParameter` and writes nothing. `--output-dir` is required. `--steps` and `--batch-size` must be integers at least 1. `--resume` requires `--checkpoint`. The default seed is 42.
+`run-dpo --tiny` builds `tiny_causal_lm(seed)`, freezes a deep copy as the reference, and calls `run_dpo_training` on `TINY_DPO_PAIRS`. `run-dpo --model` passes the loaded policy and the reference `load_policy` froze. `run_dpo_training` copies the policy again on a fresh run and does not copy on resume.
 
-Status: all four `--tiny` commands are tested on CPU, including a fresh-process resume. See [S0.11a](../ROADMAP.md#s011a-dpo-batched-collation-and-run-dpo), [S0.11b](../ROADMAP.md#s011b-ppo-gathered-log-probs-and-run-ppo), and [S0.11c](../ROADMAP.md#s011c-sft-and-the-reward-model-on-tiny_lm).
+Status: all four `--tiny` commands are tested on CPU, including a fresh-process resume. `train-sft`, `train-reward`, and `run-dpo` with `--model` are tested offline on a tiny Llama saved with `attention_dropout` 0.5 and local HH-format rows, with the same 4 versus 2-plus-2 resume. The first `run-dpo` loss is ln 2. See [S0.11a](../ROADMAP.md#s011a-dpo-batched-collation-and-run-dpo), [S0.11b](../ROADMAP.md#s011b-ppo-gathered-log-probs-and-run-ppo), [S0.11c](../ROADMAP.md#s011c-sft-and-the-reward-model-on-tiny_lm), and [S0.11e-c1](../ROADMAP.md#s011e-c1-wire-the-loaders-into-sft-the-reward-model-and-dpo).
 
-Tests: `tests/test_dpo_cli.py`, `tests/test_ppo_cli.py`, `tests/test_sft_cli.py`, `tests/test_reward_cli.py`.
+Tests: `tests/test_dpo_cli.py`, `tests/test_ppo_cli.py`, `tests/test_sft_cli.py`, `tests/test_reward_cli.py`, `tests/test_hf_cli.py`.
+
+## `src/rlpost/batching.py`
+
+Collators for the SFT, reward, and DPO loops. `string_completions` and `string_pairs` read `prompt` / `completion` or `prompt` / `chosen` / `rejected` strings and call `collate_completions` or `collate_preference_pairs`. `chat_completions` and `chat_pairs` read `PreferenceRow` and call `collate_chat_completions`. `chat_completions` uses the chosen completion only. `chat_pairs` returns the same eight keys as `collate_preference_pairs`. A row of the wrong type raises.
+
+Status: tested on CPU. Tests: `tests/test_batching.py`.
+
+## `src/rlpost/provenance.py`
+
+`git_state` runs `git rev-parse HEAD` and `git status --porcelain` in the package's directory. `git_dirty` is true when that status lists a modified tracked file or an untracked file `.gitignore` does not cover. Outside a checkout both are `None`. `run_provenance` adds the torch, transformers, and trl versions from `importlib.metadata` (`None` when not installed) and the device and dtype of the model's first parameter. `hf_source` records the model id, revision, and dtype, `model_is_local_dir`, and the dataset record. `TINY_SOURCE` is `{"kind": "tiny"}`.
+
+Status: tested on CPU against a git repository built in `tmp_path`. Tests: `tests/test_provenance.py`.
 
 ## `src/rlpost/alignment/__init__.py`
 
