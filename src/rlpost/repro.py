@@ -81,6 +81,29 @@ def frozen_reference_copy(policy: nn.Module) -> nn.Module:
     return reference
 
 
+def sample_batch_indices(count: int, batch_size: int) -> list[int]:
+    """Pick ``batch_size`` row indexes. Python, NumPy, and torch each draw once.
+
+    The rows are fixed. Which rows appear is not. A resumed run restores
+    those three RNGs from the checkpoint, so the next batch matches the
+    uninterrupted run. This is not a ``DataLoader`` and keeps no
+    generator of its own. The SFT, reward, and DPO loops call it.
+
+    Args:
+        count: Number of rows to pick from. At least 1.
+        batch_size: Indexes to return. At least 1. Rows repeat when
+            ``batch_size`` is larger than ``count``.
+    """
+    if isinstance(count, bool) or not isinstance(count, int) or count < 1:
+        raise ValueError(f"count must be an int >= 1, got {count!r}")
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
+    start = random.randrange(count)
+    stride = int(np.random.randint(1, count)) if count > 1 else 1
+    shift = int(torch.randint(0, count, ()).item())
+    return [(start + stride * i + shift) % count for i in range(batch_size)]
+
+
 def config_payload(config: TrainingConfig) -> dict:
     """JSON-ready config, without ``checkpoint_path``.
 

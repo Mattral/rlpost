@@ -1,19 +1,29 @@
 """Command-line interface (CLI) for RLHF training pipelines.
 
 Provides:
-- train-sft: SFT on tiny_lm when ``--tiny`` is set. Does not download a model.
-- train-reward: Reward model on tiny_lm when ``--tiny`` is set. Does not download a model.
+- train-sft: SFT on tiny_lm with ``--tiny``, or on a pinned Hugging Face
+  model and the HH-RLHF train slice with ``--model``, ``--dataset``, and
+  ``--config``.
+- train-reward: Reward model, with the same two modes.
+- run-dpo: DPO, with the same two modes.
 - run-ppo: PPO on tiny_lm when ``--tiny`` is set. Does not download a model.
-- run-dpo: DPO on tiny_lm when ``--tiny`` is set. Does not download a model.
-- Global --toy flag for small-model testing on T4 (<20 minutes)
-- Config validation before execution
+
+``--tiny`` does not download a model. ``--model`` goes through
+``load_policy`` and ``--dataset`` through ``load_preferences``. Both read
+their revision pins and sizes from the ``--config`` YAML.
 """
 
 import logging
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import typer
 from rich.console import Console
+
+from rlpost.config import TrainingConfig
+
+if TYPE_CHECKING:
+    from rlpost.dataset import LoadedPreferences
+    from rlpost.hf_load import LoadedPolicy
 
 logger = logging.getLogger(__name__)
 console = Console()
@@ -40,32 +50,134 @@ def setup_logging(verbose: bool = False) -> None:
     )
 
 
+def _check_mode(
+    command: str,
+    *,
+    tiny: bool,
+    model: Optional[str],
+    dataset: Optional[str],
+    config: Optional[str],
+) -> None:
+    """``--tiny`` alone, or ``--model``, ``--dataset``, and ``--config`` together."""
+    real = (model, dataset, config)
+    if tiny and any(value is not None for value in real):
+        raise typer.BadParameter(
+            f"{command} --tiny trains tiny_lm. Do not pass --model, --dataset, or --config with it."
+        )
+    if not tiny and all(value is None for value in real):
+        raise typer.BadParameter(
+            f"Pass --tiny, or --model, --dataset, and --config. {command} does not "
+            "pick a model on its own."
+        )
+    if not tiny and any(value is None for value in real):
+        raise typer.BadParameter("--model, --dataset, and --config go together.")
+
+
+def _check_run_options(
+    *,
+    output_dir: Optional[str],
+    steps: int,
+    batch_size: Optional[int],
+    seed: Optional[int],
+    checkpoint: Optional[str],
+    resume: bool,
+) -> None:
+    if output_dir is None:
+        raise typer.BadParameter("--output-dir is required")
+    if isinstance(steps, bool) or steps < 1:
+        raise typer.BadParameter("--steps must be an int >= 1")
+    if batch_size is not None and (isinstance(batch_size, bool) or batch_size < 1):
+        raise typer.BadParameter("--batch-size must be an int >= 1")
+    if resume and checkpoint is None:
+        raise typer.BadParameter("--resume needs --checkpoint")
+    if seed is not None and (isinstance(seed, bool) or seed < 0):
+        raise typer.BadParameter("--seed must be an int >= 0")
+
+
+def hf_run_config(
+    config_path: str,
+    *,
+    model: str,
+    dataset: str,
+    output_dir: str,
+    seed: Optional[int],
+    batch_size: Optional[int],
+    checkpoint: Optional[str],
+) -> TrainingConfig:
+    """The YAML at ``config_path``, with the command-line values on top.
+
+    ``--model`` replaces ``model.policy_model_id`` and ``--dataset``
+    replaces ``dataset.dataset_name``. Their revision pins, the dtype, the
+    split, the slice and held-out sizes, ``max_seq_length``, and the
+    optimizer settings stay as the YAML has them. ``--seed`` and
+    ``--batch-size`` replace the YAML values only when they are passed.
+    An unknown YAML key raises.
+    """
+    config = TrainingConfig.from_yaml(config_path)
+    config.model.policy_model_id = model
+    config.dataset.dataset_name = dataset
+    config.output_dir = output_dir
+    config.checkpoint_path = checkpoint
+    if seed is not None:
+        config.seed = seed
+    if batch_size is not None:
+        config.dataset.batch_size = batch_size
+    return config
+
+
+def load_hf_run(
+    config: TrainingConfig,
+) -> tuple["LoadedPolicy", "LoadedPreferences", dict[str, object]]:
+    """Load the pinned policy, then the preference slice with its tokenizer.
+
+    Returns ``(policy, preferences, source)``. ``policy`` is the
+    ``LoadedPolicy`` from ``load_policy``. ``preferences`` is the
+    ``LoadedPreferences`` from ``load_preferences``. ``source`` is
+    ``provenance.hf_source`` for ``run.json``.
+    """
+    from rlpost.dataset import dataset_run_record, load_preferences
+    from rlpost.hf_load import load_policy
+    from rlpost.provenance import hf_source
+
+    policy = load_policy(config.model)
+    preferences = load_preferences(config, policy.tokenizer)
+    return policy, preferences, hf_source(config, dataset_run_record(preferences))
+
+
+_MODEL_HELP = "Hugging Face model id or local directory, loaded with load_policy. Needs --dataset and --config."
+_DATASET_HELP = "Hugging Face dataset id or local directory, read with load_preferences. Needs --model and --config."
+_CONFIG_HELP = "TrainingConfig YAML: revision pins, dtype, split, slice sizes, and optimizer. Needs --model and --dataset."
+
+
 @app.command()
 def train_sft(
     output_dir: Optional[str] = typer.Option(
         None,
         "--output-dir",
-        help="Directory for run.json. Required with --tiny.",
+        help="Directory for run.json. Required.",
     ),
     tiny: bool = typer.Option(
         False,
         "--tiny",
         help="Train tiny_lm on CPU. Does not download a model.",
     ),
+    model: Optional[str] = typer.Option(None, "--model", help=_MODEL_HELP),
+    dataset: Optional[str] = typer.Option(None, "--dataset", help=_DATASET_HELP),
+    config: Optional[str] = typer.Option(None, "--config", help=_CONFIG_HELP),
     steps: int = typer.Option(
         1,
         "--steps",
         help="SFT updates to take in this call. At least 1.",
     ),
-    batch_size: int = typer.Option(
-        4,
+    batch_size: Optional[int] = typer.Option(
+        None,
         "--batch-size",
-        help="Rows per update.",
+        help="Rows per update. Default 4 with --tiny, the YAML value otherwise.",
     ),
     seed: Optional[int] = typer.Option(
         None,
         "--seed",
-        help="TrainingConfig.seed. Default 42.",
+        help="TrainingConfig.seed. Default 42 with --tiny, the YAML value otherwise.",
     ),
     checkpoint: Optional[str] = typer.Option(
         None,
@@ -83,59 +195,91 @@ def train_sft(
         help="Enable debug logging",
     ),
 ) -> None:
-    """Train SFT on tiny_lm.
+    """Train SFT on tiny_lm, or on a pinned model and the HH-RLHF slice.
 
     ``--tiny`` builds one tiny Llama and trains it on a fixed list of
-    prompt and completion strings. The loss ignores prompt tokens. It
-    does not download a model. Pass ``--checkpoint`` to write a
-    checkpoint at the end, and ``--resume`` to load that file first.
+    prompt and completion strings. It does not download a model.
+
+    ``--model``, ``--dataset``, and ``--config`` load the policy with
+    ``load_policy`` and the train slice with ``load_preferences``. Each row
+    is the chat-template prompt plus the chosen completion. The rejected
+    completion is not read. ``data_loss_before`` and ``data_loss_after``
+    are measured on the held-out set.
+
+    The loss ignores prompt tokens in both modes. Pass ``--checkpoint`` to
+    write a checkpoint at the end, and ``--resume`` to load that file first.
 
     Example:
         python -m rlpost.cli train-sft --tiny --steps 2 --output-dir ./outputs/sft
     """
+    setup_logging(verbose)
+    _check_mode("train-sft", tiny=tiny, model=model, dataset=dataset, config=config)
+    _check_run_options(
+        output_dir=output_dir,
+        steps=steps,
+        batch_size=batch_size,
+        seed=seed,
+        checkpoint=checkpoint,
+        resume=resume,
+    )
+
     from torch.optim import AdamW
 
+    from rlpost.batching import chat_completions, string_completions
+    from rlpost.provenance import TINY_SOURCE
     from rlpost.sft_engine import TINY_SFT_ROWS, run_sft_training, tiny_sft_config
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm
 
-    setup_logging(verbose)
-
-    if not tiny:
-        raise typer.BadParameter(
-            "Pass --tiny. train-sft trains tiny_lm on CPU and does not download a model."
-        )
-    if output_dir is None:
-        raise typer.BadParameter("--output-dir is required")
-    if isinstance(steps, bool) or steps < 1:
-        raise typer.BadParameter("--steps must be an int >= 1")
-    if isinstance(batch_size, bool) or batch_size < 1:
-        raise typer.BadParameter("--batch-size must be an int >= 1")
-    if resume and checkpoint is None:
-        raise typer.BadParameter("--resume needs --checkpoint")
-    run_seed = 42 if seed is None else seed
-    if isinstance(run_seed, bool) or run_seed < 0:
-        raise typer.BadParameter("--seed must be an int >= 0")
-
     try:
-        train_config = tiny_sft_config(
-            output_dir=output_dir,
-            seed=run_seed,
-            batch_size=batch_size,
-            checkpoint_path=checkpoint,
-        )
-        model = tiny_causal_lm(train_config.seed)
+        if tiny:
+            train_config = tiny_sft_config(
+                output_dir=output_dir,
+                seed=42 if seed is None else seed,
+                batch_size=4 if batch_size is None else batch_size,
+                checkpoint_path=checkpoint,
+            )
+            policy = tiny_causal_lm(train_config.seed)
+            collate = string_completions(
+                TinyCharTokenizer(),
+                max_length=train_config.dataset.max_seq_length,
+                pad_token_id=TinyCharTokenizer.pad_token_id,
+            )
+            rows = eval_rows = TINY_SFT_ROWS
+            source = TINY_SOURCE
+        else:
+            train_config = hf_run_config(
+                config,
+                model=model,
+                dataset=dataset,
+                output_dir=output_dir,
+                seed=seed,
+                batch_size=batch_size,
+                checkpoint=checkpoint,
+            )
+            loaded, preferences, source = load_hf_run(train_config)
+            policy = loaded.policy
+            collate = chat_completions(
+                loaded.tokenizer,
+                max_length=train_config.dataset.max_seq_length,
+                pad_token_id=loaded.pad_token_id,
+            )
+            rows = preferences.train
+            eval_rows = preferences.held_out
+            del loaded
         optimizer = AdamW(
-            model.parameters(),
+            policy.parameters(),
             lr=train_config.optimization.learning_rate,
             weight_decay=train_config.optimization.weight_decay,
         )
         result = run_sft_training(
-            model,
+            policy,
             optimizer,
             train_config,
             steps,
-            TINY_SFT_ROWS,
-            TinyCharTokenizer(),
+            rows,
+            collate,
+            eval_rows=eval_rows,
+            source=source,
             resume_from=checkpoint if resume else None,
         )
         console.print(
@@ -155,27 +299,30 @@ def train_reward(
     output_dir: Optional[str] = typer.Option(
         None,
         "--output-dir",
-        help="Directory for run.json. Required with --tiny.",
+        help="Directory for run.json. Required.",
     ),
     tiny: bool = typer.Option(
         False,
         "--tiny",
         help="Train tiny_lm on CPU. Does not download a model.",
     ),
+    model: Optional[str] = typer.Option(None, "--model", help=_MODEL_HELP),
+    dataset: Optional[str] = typer.Option(None, "--dataset", help=_DATASET_HELP),
+    config: Optional[str] = typer.Option(None, "--config", help=_CONFIG_HELP),
     steps: int = typer.Option(
         1,
         "--steps",
         help="Reward updates to take in this call. At least 1.",
     ),
-    batch_size: int = typer.Option(
-        4,
+    batch_size: Optional[int] = typer.Option(
+        None,
         "--batch-size",
-        help="Pairs per update.",
+        help="Pairs per update. Default 4 with --tiny, the YAML value otherwise.",
     ),
     seed: Optional[int] = typer.Option(
         None,
         "--seed",
-        help="TrainingConfig.seed. Default 42.",
+        help="TrainingConfig.seed. Default 42 with --tiny, the YAML value otherwise.",
     ),
     checkpoint: Optional[str] = typer.Option(
         None,
@@ -193,60 +340,97 @@ def train_reward(
         help="Enable debug logging",
     ),
 ) -> None:
-    """Train a reward model on tiny_lm.
+    """Train a reward model on tiny_lm, or on a pinned model and the HH-RLHF slice.
 
     ``--tiny`` builds one tiny sequence scorer and trains it on a fixed
-    list of preference pairs. The loss is ``-log sigmoid(r_chosen -
-    r_rejected)``. It does not download a model. Pass ``--checkpoint``
-    to write a checkpoint at the end, and ``--resume`` to load that
-    file first.
+    list of preference pairs. It does not download a model.
+
+    ``--model``, ``--dataset``, and ``--config`` load the policy with
+    ``load_policy`` and wrap it in ``CausalLMRewardModel``: its transformer
+    body and a linear head on the last attended token. The pairs are the
+    train slice from ``load_preferences``. The margins are measured on the
+    held-out set.
+
+    The loss is ``-log sigmoid(r_chosen - r_rejected)``. Pass
+    ``--checkpoint`` to write a checkpoint at the end, and ``--resume`` to
+    load that file first.
 
     Example:
         python -m rlpost.cli train-reward --tiny --steps 2 --output-dir ./outputs/reward
     """
+    setup_logging(verbose)
+    _check_mode("train-reward", tiny=tiny, model=model, dataset=dataset, config=config)
+    _check_run_options(
+        output_dir=output_dir,
+        steps=steps,
+        batch_size=batch_size,
+        seed=seed,
+        checkpoint=checkpoint,
+        resume=resume,
+    )
+
     from torch.optim import AdamW
 
-    from rlpost.reward_engine import TINY_REWARD_PAIRS, run_reward_training, tiny_reward_config
+    from rlpost.batching import chat_pairs, string_pairs
+    from rlpost.provenance import TINY_SOURCE
+    from rlpost.reward_engine import (
+        TINY_REWARD_PAIRS,
+        CausalLMRewardModel,
+        run_reward_training,
+        tiny_reward_config,
+    )
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_reward_model
 
-    setup_logging(verbose)
-
-    if not tiny:
-        raise typer.BadParameter(
-            "Pass --tiny. train-reward trains tiny_lm on CPU and does not download a model."
-        )
-    if output_dir is None:
-        raise typer.BadParameter("--output-dir is required")
-    if isinstance(steps, bool) or steps < 1:
-        raise typer.BadParameter("--steps must be an int >= 1")
-    if isinstance(batch_size, bool) or batch_size < 1:
-        raise typer.BadParameter("--batch-size must be an int >= 1")
-    if resume and checkpoint is None:
-        raise typer.BadParameter("--resume needs --checkpoint")
-    run_seed = 42 if seed is None else seed
-    if isinstance(run_seed, bool) or run_seed < 0:
-        raise typer.BadParameter("--seed must be an int >= 0")
-
     try:
-        train_config = tiny_reward_config(
-            output_dir=output_dir,
-            seed=run_seed,
-            batch_size=batch_size,
-            checkpoint_path=checkpoint,
-        )
-        model = tiny_reward_model(train_config.seed)
+        if tiny:
+            train_config = tiny_reward_config(
+                output_dir=output_dir,
+                seed=42 if seed is None else seed,
+                batch_size=4 if batch_size is None else batch_size,
+                checkpoint_path=checkpoint,
+            )
+            scorer = tiny_reward_model(train_config.seed)
+            collate = string_pairs(
+                TinyCharTokenizer(),
+                max_length=train_config.dataset.max_seq_length,
+                pad_token_id=TinyCharTokenizer.pad_token_id,
+            )
+            rows = eval_rows = TINY_REWARD_PAIRS
+            source = TINY_SOURCE
+        else:
+            train_config = hf_run_config(
+                config,
+                model=model,
+                dataset=dataset,
+                output_dir=output_dir,
+                seed=seed,
+                batch_size=batch_size,
+                checkpoint=checkpoint,
+            )
+            loaded, preferences, source = load_hf_run(train_config)
+            scorer = CausalLMRewardModel(loaded.policy, train_config.seed)
+            collate = chat_pairs(
+                loaded.tokenizer,
+                max_length=train_config.dataset.max_seq_length,
+                pad_token_id=loaded.pad_token_id,
+            )
+            rows = preferences.train
+            eval_rows = preferences.held_out
+            del loaded
         optimizer = AdamW(
-            model.parameters(),
+            scorer.parameters(),
             lr=train_config.optimization.learning_rate,
             weight_decay=train_config.optimization.weight_decay,
         )
         result = run_reward_training(
-            model,
+            scorer,
             optimizer,
             train_config,
             steps,
-            TINY_REWARD_PAIRS,
-            TinyCharTokenizer(),
+            rows,
+            collate,
+            eval_rows=eval_rows,
+            source=source,
             resume_from=checkpoint if resume else None,
         )
         console.print(
@@ -391,27 +575,30 @@ def run_dpo(
     output_dir: Optional[str] = typer.Option(
         None,
         "--output-dir",
-        help="Directory for run.json. Required with --tiny.",
+        help="Directory for run.json. Required.",
     ),
     tiny: bool = typer.Option(
         False,
         "--tiny",
         help="Train tiny_lm on CPU. Does not download a model.",
     ),
+    model: Optional[str] = typer.Option(None, "--model", help=_MODEL_HELP),
+    dataset: Optional[str] = typer.Option(None, "--dataset", help=_DATASET_HELP),
+    config: Optional[str] = typer.Option(None, "--config", help=_CONFIG_HELP),
     steps: int = typer.Option(
         1,
         "--steps",
         help="DPO updates to take in this call. At least 1.",
     ),
-    batch_size: int = typer.Option(
-        4,
+    batch_size: Optional[int] = typer.Option(
+        None,
         "--batch-size",
-        help="Preference pairs per update.",
+        help="Preference pairs per update. Default 4 with --tiny, the YAML value otherwise.",
     ),
     seed: Optional[int] = typer.Option(
         None,
         "--seed",
-        help="TrainingConfig.seed. Default 42.",
+        help="TrainingConfig.seed. Default 42 with --tiny, the YAML value otherwise.",
     ),
     checkpoint: Optional[str] = typer.Option(
         None,
@@ -429,63 +616,97 @@ def run_dpo(
         help="Enable debug logging",
     ),
 ) -> None:
-    """Train DPO on tiny_lm.
+    """Train DPO on tiny_lm, or on a pinned model and the HH-RLHF slice.
 
-    ``--tiny`` builds one tiny Llama and freezes a copy of it as the
-    reference. It does not draw a second initialization. The strings are
-    a fixed list. Pass ``--checkpoint`` to write a checkpoint at the end,
-    and ``--resume`` to load that file first. A Hugging Face model id is
-    not loaded.
+    ``--tiny`` builds one tiny Llama and tokenizes a fixed list of
+    preference strings. It does not download a model.
+
+    ``--model``, ``--dataset``, and ``--config`` load the policy with
+    ``load_policy``, which turns dropout off, and the train slice with
+    ``load_preferences``. Rows use the chat template.
+
+    In both modes the reference is a frozen copy of the initial policy,
+    not a second initialization, so the first loss is ln 2. Pass
+    ``--checkpoint`` to write a checkpoint at the end, and ``--resume`` to
+    load that file first.
 
     Example:
         python -m rlpost.cli run-dpo --tiny --steps 2 --output-dir ./outputs/dpo
     """
+    setup_logging(verbose)
+    _check_mode("run-dpo", tiny=tiny, model=model, dataset=dataset, config=config)
+    _check_run_options(
+        output_dir=output_dir,
+        steps=steps,
+        batch_size=batch_size,
+        seed=seed,
+        checkpoint=checkpoint,
+        resume=resume,
+    )
+
+    from rlpost.batching import chat_pairs, string_pairs
     from rlpost.dpo_engine import (
         TINY_DPO_PAIRS,
         DPOTrainer,
         run_dpo_training,
         tiny_dpo_config,
     )
+    from rlpost.provenance import TINY_SOURCE
     from rlpost.repro import frozen_reference_copy
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm
 
-    setup_logging(verbose)
-
-    if not tiny:
-        raise typer.BadParameter(
-            "Pass --tiny. run-dpo trains tiny_lm on CPU and does not download a model."
-        )
-    if output_dir is None:
-        raise typer.BadParameter("--output-dir is required")
-    if isinstance(steps, bool) or steps < 1:
-        raise typer.BadParameter("--steps must be an int >= 1")
-    if isinstance(batch_size, bool) or batch_size < 1:
-        raise typer.BadParameter("--batch-size must be an int >= 1")
-    if resume and checkpoint is None:
-        raise typer.BadParameter("--resume needs --checkpoint")
-    run_seed = 42 if seed is None else seed
-    if isinstance(run_seed, bool) or run_seed < 0:
-        raise typer.BadParameter("--seed must be an int >= 0")
-
     try:
-        train_config = tiny_dpo_config(
-            output_dir=output_dir,
-            seed=run_seed,
-            batch_size=batch_size,
-            checkpoint_path=checkpoint,
-        )
-        policy = tiny_causal_lm(train_config.seed)
-        reference = frozen_reference_copy(policy)
+        if tiny:
+            train_config = tiny_dpo_config(
+                output_dir=output_dir,
+                seed=42 if seed is None else seed,
+                batch_size=4 if batch_size is None else batch_size,
+                checkpoint_path=checkpoint,
+            )
+            policy = tiny_causal_lm(train_config.seed)
+            tokenizer = TinyCharTokenizer()
+            pad_token_id = TinyCharTokenizer.pad_token_id
+            collate = string_pairs(
+                tokenizer,
+                max_length=train_config.dataset.max_seq_length,
+                pad_token_id=pad_token_id,
+            )
+            reference = frozen_reference_copy(policy)
+            pairs = TINY_DPO_PAIRS
+            source = TINY_SOURCE
+        else:
+            train_config = hf_run_config(
+                config,
+                model=model,
+                dataset=dataset,
+                output_dir=output_dir,
+                seed=seed,
+                batch_size=batch_size,
+                checkpoint=checkpoint,
+            )
+            loaded, preferences, source = load_hf_run(train_config)
+            policy = loaded.policy
+            reference = loaded.reference
+            tokenizer = loaded.tokenizer
+            collate = chat_pairs(
+                tokenizer,
+                max_length=train_config.dataset.max_seq_length,
+                pad_token_id=loaded.pad_token_id,
+            )
+            pairs = preferences.train
+            del loaded
         trainer = DPOTrainer(
             train_config,
             policy_model=policy,
             reference_model=reference,
-            tokenizer=TinyCharTokenizer(),
+            tokenizer=tokenizer,
         )
         result = run_dpo_training(
             trainer,
             steps,
-            TINY_DPO_PAIRS,
+            pairs,
+            collate,
+            source=source,
             resume_from=checkpoint if resume else None,
         )
         console.print(

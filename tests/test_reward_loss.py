@@ -18,6 +18,8 @@ import pytest
 import torch
 from torch.optim import AdamW
 
+from rlpost.batching import string_pairs
+from rlpost.provenance import TINY_SOURCE
 from rlpost.reward_engine import (
     TINY_REWARD_PAIRS,
     bradley_terry_loss,
@@ -86,20 +88,26 @@ class TestTinyRewardSeparates:
             lr=config.optimization.learning_rate,
             weight_decay=config.optimization.weight_decay,
         )
+        collate = string_pairs(
+            TinyCharTokenizer(),
+            max_length=config.dataset.max_seq_length,
+            pad_token_id=0,
+        )
         result = run_reward_training(
             model,
             optimizer,
             config,
             N_STEPS,
             TINY_REWARD_PAIRS,
-            TinyCharTokenizer(),
+            collate,
+            eval_rows=TINY_REWARD_PAIRS,
+            source=TINY_SOURCE,
         )
         chosen, rejected = score_preference_pairs(
             model,
             TINY_REWARD_PAIRS,
-            TinyCharTokenizer(),
-            max_length=config.dataset.max_seq_length,
-            pad_token_id=0,
+            collate,
+            batch_size=len(TINY_REWARD_PAIRS),
         )
         assert len(result.losses) == N_STEPS
         assert result.margin_after > result.margin_before

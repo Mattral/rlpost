@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 import torch
 
+from rlpost.batching import string_pairs
 from rlpost.dpo_engine import (
     TINY_DPO_PAIRS,
     DPOTrainer,
@@ -25,6 +26,7 @@ from rlpost.dpo_engine import (
     run_dpo_training,
     tiny_dpo_config,
 )
+from rlpost.provenance import TINY_SOURCE
 from rlpost.repro import seed_everything
 from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm
 
@@ -68,6 +70,15 @@ def _run(output_dir: Path, *, steps: int, seed: int, checkpoint: Path, resume: b
     )
     if proc.returncode != 0:
         raise AssertionError(f"run-dpo failed\n{proc.stdout}\n{proc.stderr}")
+
+
+def _collate(config: object) -> object:
+    """The collator ``run-dpo --tiny`` builds."""
+    return string_pairs(
+        TinyCharTokenizer(),
+        max_length=config.dataset.max_seq_length,
+        pad_token_id=0,
+    )
 
 
 def _read_run(output_dir: Path) -> dict:
@@ -124,7 +135,7 @@ class TestRunDpoTraining:
             reference_model=tiny_causal_lm(SEED + 1),
             tokenizer=TinyCharTokenizer(),
         )
-        run_dpo_training(trainer, N, TINY_DPO_PAIRS)
+        run_dpo_training(trainer, N, TINY_DPO_PAIRS, _collate(config), source=TINY_SOURCE)
         assert calls == [SEED]
 
     def test_step_zero_loss_is_log_two(self, tmp_path: Path) -> None:
@@ -152,17 +163,10 @@ class TestRunDpoTraining:
             tokenizer=TinyCharTokenizer(),
         )
         seen: dict[str, torch.Tensor] = {}
-        real_step = trainer.train_step
+        real_collate = _collate(config)
 
-        def spy(batch: dict) -> object:
-            collated = collate_preference_pairs(
-                trainer.tokenizer,
-                batch["prompt"],
-                batch["chosen"],
-                batch["rejected"],
-                max_length=config.dataset.max_seq_length,
-                pad_token_id=0,
-            )
+        def collate(rows: object) -> dict[str, torch.Tensor]:
+            collated = real_collate(rows)
             trainer.policy_model.train()
             trainer.reference_model.eval()
             with torch.no_grad():
@@ -192,10 +196,9 @@ class TestRunDpoTraining:
                 )
             seen["chosen"] = trainer.beta * (policy_chosen - ref_chosen)
             seen["rejected"] = trainer.beta * (policy_rejected - ref_rejected)
-            return real_step(batch)
+            return collated
 
-        trainer.train_step = spy
-        result = run_dpo_training(trainer, 1, TINY_DPO_PAIRS)
+        result = run_dpo_training(trainer, 1, TINY_DPO_PAIRS, collate, source=TINY_SOURCE)
         assert result.losses[0] == pytest.approx(math.log(2), abs=1e-6)
         assert result.metrics[0]["margin_mean"] == pytest.approx(0.0, abs=1e-6)
         assert seen["chosen"].shape[0] == 4

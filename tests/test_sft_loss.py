@@ -19,7 +19,9 @@ import pytest
 import torch
 from torch.optim import AdamW
 
+from rlpost.batching import string_completions
 from rlpost.dpo_engine import collate_completions
+from rlpost.provenance import TINY_SOURCE
 from rlpost.sft_engine import (
     TINY_SFT_ROWS,
     completion_cross_entropy,
@@ -230,7 +232,13 @@ class TestTinySftDecreases:
             config,
             N_STEPS,
             TINY_SFT_ROWS,
-            TinyCharTokenizer(),
+            string_completions(
+                TinyCharTokenizer(),
+                max_length=config.dataset.max_seq_length,
+                pad_token_id=0,
+            ),
+            eval_rows=TINY_SFT_ROWS,
+            source=TINY_SOURCE,
         )
         assert len(result.losses) == N_STEPS
         assert result.data_loss_after < result.data_loss_before

@@ -1,26 +1,25 @@
 """Supervised fine-tuning.
 
 The only training path is ``run_sft_training``. It trains a causal LM
-the caller already built, on a fixed list of prompt and completion
-strings. The loss is the mean negative log-likelihood of the completion
-tokens. Prompt tokens are not targets. Logits at index ``t`` score the
-token at index ``t + 1``, so the logit on the last prompt position is
-kept: it predicts the first completion token.
-
-S0.11e builds the real model and data path on this loop.
+the caller already built, on rows the caller passes with a collator from
+``rlpost.batching``. ``train-sft --tiny`` passes fixed prompt and
+completion strings. ``train-sft --model --dataset`` passes the HH-RLHF
+train slice, and the collator builds the chat-template prompt plus the
+chosen completion. The loss is the mean negative log-likelihood of the
+completion tokens. Prompt tokens are not targets. Logits at index ``t``
+score the token at index ``t + 1``, so the logit on the last prompt
+position is kept: it predicts the first completion token.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import random
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.nn import Module
@@ -28,16 +27,18 @@ from torch.optim import AdamW
 
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
-from rlpost.dpo_engine import collate_completions
 from rlpost.ops import clip_gradients
+from rlpost.provenance import run_provenance
+
+Collate = Callable[[Sequence[object]], dict[str, torch.Tensor]]
 
 
-def completion_cross_entropy(
+def completion_nll_sum(
     logits: torch.Tensor,
     input_ids: torch.Tensor,
     completion_mask: torch.Tensor,
-) -> torch.Tensor:
-    """Mean NLL of the completion tokens.
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Summed NLL of the completion tokens, and how many tokens were summed.
 
     Args:
         logits: ``[B, T, V]``. Index ``t`` scores ``input_ids`` at ``t + 1``.
@@ -46,13 +47,13 @@ def completion_cross_entropy(
             prompt prefix and on padding.
 
     Returns:
-        A scalar. The kept targets are ``completion_mask[:, 1:]``. A
-        prompt token is not a target. The logit on the last prompt
-        position is kept when it predicts a completion token.
+        ``(sum, count)``. The kept targets are ``completion_mask[:, 1:]``.
+        A prompt token is not a target. The logit on the last prompt
+        position is kept when it predicts a completion token. ``count``
+        can be 0. ``completion_cross_entropy`` rejects that.
 
     Raises:
-        ValueError: The shapes disagree, ``T < 2``, the ids are not
-            integers, or the shifted mask is empty.
+        ValueError: The shapes disagree, ``T < 2``, or the ids are not integers.
     """
     if logits.ndim != 3:
         raise ValueError(f"logits must be [B, T, V], got {tuple(logits.shape)}")
@@ -73,12 +74,35 @@ def completion_cross_entropy(
     shift_logits = logits[:, :-1, :]
     shift_ids = input_ids[:, 1:].to(device=shift_logits.device)
     shift_mask = completion_mask[:, 1:].to(device=shift_logits.device, dtype=shift_logits.dtype)
-    kept = shift_mask.sum()
-    if int(kept.item()) == 0:
-        raise ValueError("completion mask selects no tokens")
     log_probs = F.log_softmax(shift_logits, dim=-1)
     gathered = log_probs.gather(-1, shift_ids.unsqueeze(-1)).squeeze(-1)
-    return -(gathered * shift_mask).sum() / kept
+    return -(gathered * shift_mask).sum(), shift_mask.sum()
+
+
+def completion_cross_entropy(
+    logits: torch.Tensor,
+    input_ids: torch.Tensor,
+    completion_mask: torch.Tensor,
+) -> torch.Tensor:
+    """Mean NLL of the completion tokens.
+
+    Args:
+        logits: ``[B, T, V]``. Index ``t`` scores ``input_ids`` at ``t + 1``.
+        input_ids: ``[B, T]``, integer token ids.
+        completion_mask: ``[B, T]``. 1 on a completion token, 0 on the
+            prompt prefix and on padding.
+
+    Returns:
+        A scalar. ``completion_nll_sum`` divided by its token count.
+
+    Raises:
+        ValueError: The shapes disagree, ``T < 2``, the ids are not
+            integers, or the shifted mask is empty.
+    """
+    total, kept = completion_nll_sum(logits, input_ids, completion_mask)
+    if int(kept.item()) == 0:
+        raise ValueError("completion mask selects no tokens")
+    return total / kept
 
 
 # Fixed strings for ``train-sft --tiny``. Lengths differ so the collator
@@ -97,10 +121,12 @@ TINY_SFT_ROWS: tuple[dict[str, str], ...] = (
 class SFTRunOutput:
     """What one call of ``run_sft_training`` did.
 
-    ``data_loss_before`` is the completion-token NLL of every tiny row
-    before the updates in this call. ``data_loss_after`` is that NLL
-    after them. A resumed call measures ``data_loss_before`` on the
-    loaded weights.
+    ``data_loss_before`` is the completion-token NLL of every row in
+    ``eval_rows`` before the updates in this call. ``data_loss_after`` is
+    that NLL after them. It is summed over every completion token of
+    those rows and divided by their count, in batches of
+    ``dataset.batch_size``. A resumed call measures ``data_loss_before``
+    on the loaded weights. ``eval_rows`` is the number of rows measured.
     """
 
     seed: int
@@ -111,6 +137,7 @@ class SFTRunOutput:
     checkpoint_path: str | None
     data_loss_before: float
     data_loss_after: float
+    eval_rows: int
 
 
 def tiny_sft_config(
@@ -142,64 +169,40 @@ def tiny_sft_config(
     return config
 
 
-def _pad_token_id(tokenizer: object) -> int:
-    """Read ``pad_token_id``. A missing id is an error, not a default of 0."""
-    pad = getattr(tokenizer, "pad_token_id", None)
-    if isinstance(pad, bool) or not isinstance(pad, int):
-        raise TypeError("tokenizer.pad_token_id must be an int")
-    return pad
-
-
-def sample_sft_batch(
-    rows: Sequence[Mapping[str, str]],
-    batch_size: int,
-) -> dict[str, list[str]]:
-    """Pick ``batch_size`` rows. Python, NumPy, and torch each draw once.
-
-    The strings are fixed. Which rows appear is not. A resumed run
-    restores those three RNGs, so the next batch matches the
-    uninterrupted run. This is not a ``DataLoader``.
-    """
-    count = len(rows)
-    if count < 1:
-        raise ValueError("rows must be non-empty")
-    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
-        raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
-    start = random.randrange(count)
-    stride = int(np.random.randint(1, count)) if count > 1 else 1
-    shift = int(torch.randint(0, count, ()).item())
-    indices = [(start + stride * i + shift) % count for i in range(batch_size)]
-    return {
-        "prompt": [str(rows[index]["prompt"]) for index in indices],
-        "completion": [str(rows[index]["completion"]) for index in indices],
-    }
-
-
 def sft_data_loss(
     model: Module,
-    rows: Sequence[Mapping[str, str]],
-    tokenizer: object,
+    rows: Sequence[object],
+    collate: Collate,
     *,
-    max_length: int,
-    pad_token_id: int,
+    batch_size: int,
 ) -> float:
-    """Completion-token NLL of every row, with no gradient."""
+    """Completion-token NLL of every row, with no gradient.
+
+    Rows are collated ``batch_size`` at a time. The summed NLL of every
+    completion token is divided by how many there were, so the result
+    does not depend on where the batches split.
+    """
+    if len(rows) == 0:
+        raise ValueError("rows is empty")
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
     model.eval()
-    batch = collate_completions(
-        tokenizer,
-        [str(row["prompt"]) for row in rows],
-        [str(row["completion"]) for row in rows],
-        max_length=max_length,
-        pad_token_id=pad_token_id,
-    )
+    total = 0.0
+    count = 0.0
     with torch.no_grad():
-        outputs = model(
-            input_ids=batch["input_ids"],
-            attention_mask=batch["attention_mask"],
-        )
-        logits = outputs.logits if hasattr(outputs, "logits") else outputs
-        loss = completion_cross_entropy(logits, batch["input_ids"], batch["completion_mask"])
-    return float(loss.detach())
+        for start in range(0, len(rows), batch_size):
+            batch = collate(rows[start : start + batch_size])
+            outputs = model(
+                input_ids=batch["input_ids"],
+                attention_mask=batch["attention_mask"],
+            )
+            logits = outputs.logits if hasattr(outputs, "logits") else outputs
+            nll, kept = completion_nll_sum(logits, batch["input_ids"], batch["completion_mask"])
+            total += float(nll.double())
+            count += float(kept.double())
+    if count == 0:
+        raise ValueError("completion mask selects no tokens")
+    return total / count
 
 
 def run_sft_training(
@@ -207,35 +210,47 @@ def run_sft_training(
     optimizer: AdamW,
     config: TrainingConfig,
     n_steps: int,
-    rows: Sequence[Mapping[str, str]],
-    tokenizer: object,
+    rows: Sequence[object],
+    collate: Collate,
     *,
+    eval_rows: Sequence[object],
+    source: Mapping[str, object],
     resume_from: str | Path | None = None,
 ) -> SFTRunOutput:
-    """Run ``n_steps`` completion-masked updates on ``tiny_lm``.
+    """Run ``n_steps`` completion-masked updates.
 
     Calls ``seed_everything`` once. A resumed call then loads the
-    checkpoint over ``model`` and ``optimizer``. Each step samples a
-    batch and takes one gradient step on the completion-token NLL.
-    ``optimization.max_grad_norm`` is the clip threshold. When
-    ``checkpoint_path`` is set, the checkpoint is written once, at the
-    end of this call. ``trainer_state`` is empty.
+    checkpoint over ``model`` and ``optimizer``. Each step draws
+    ``dataset.batch_size`` row indexes with ``repro.sample_batch_indices``,
+    collates those rows, and takes one gradient step on the
+    completion-token NLL. ``optimization.max_grad_norm`` is the clip
+    threshold. When ``checkpoint_path`` is set, the checkpoint is written
+    once, at the end of this call. ``trainer_state`` is empty.
 
     Args:
         model: Policy. ``train-sft --tiny`` passes ``tiny_causal_lm``.
+            ``--model`` passes the policy from ``load_policy``.
         optimizer: AdamW built on ``model.parameters()``.
-        config: Tiny CPU config.
+        config: Run config.
         n_steps: Updates in this call. At least 1.
-        rows: Mappings with ``prompt`` and ``completion``.
-        tokenizer: Callable returning ``input_ids``, with an int pad id.
+        rows: Training rows. Their type is whatever ``collate`` reads.
+        collate: From ``rlpost.batching``: ``string_completions`` for
+            ``--tiny`` or ``chat_completions`` for ``--model``.
+        eval_rows: Rows for ``data_loss_before`` and ``data_loss_after``.
+            ``--tiny`` passes every tiny row. ``--model`` passes the
+            held-out set.
+        source: Written to ``run.json`` as ``source``.
+            ``provenance.TINY_SOURCE`` or ``provenance.hf_source``.
         resume_from: Checkpoint to load before the updates. None starts
             from the model as constructed.
 
     Returns:
-        Batch losses for this call, and the full-list NLL before and after.
+        Batch losses for this call, and the eval NLL before and after.
     """
     if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
         raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
+    if len(rows) == 0:
+        raise ValueError("rows is empty")
     repro.seed_everything(config.seed)
     models = {"policy": model}
     step = 0
@@ -247,28 +262,14 @@ def run_sft_training(
             config=config,
         )
         step = loaded.step
-    pad_token_id = _pad_token_id(tokenizer)
-    max_length = config.dataset.max_seq_length
-    before = sft_data_loss(
-        model,
-        rows,
-        tokenizer,
-        max_length=max_length,
-        pad_token_id=pad_token_id,
-    )
+    batch_size = config.dataset.batch_size
+    before = sft_data_loss(model, eval_rows, collate, batch_size=batch_size)
     losses: list[float] = []
     metrics: list[dict[str, float]] = []
-    batch_size = config.dataset.batch_size
     clip = config.optimization.max_grad_norm
     for _ in range(n_steps):
-        sampled = sample_sft_batch(rows, batch_size)
-        batch = collate_completions(
-            tokenizer,
-            sampled["prompt"],
-            sampled["completion"],
-            max_length=max_length,
-            pad_token_id=pad_token_id,
-        )
+        indices = repro.sample_batch_indices(len(rows), batch_size)
+        batch = collate([rows[index] for index in indices])
         model.train()
         outputs = model(
             input_ids=batch["input_ids"],
@@ -284,13 +285,7 @@ def run_sft_training(
         step += 1
         losses.append(value)
         metrics.append({"loss": value})
-    after = sft_data_loss(
-        model,
-        rows,
-        tokenizer,
-        max_length=max_length,
-        pad_token_id=pad_token_id,
-    )
+    after = sft_data_loss(model, eval_rows, collate, batch_size=batch_size)
     return _finish_sft_run(
         config,
         models=models,
@@ -300,6 +295,8 @@ def run_sft_training(
         metrics=metrics,
         data_loss_before=before,
         data_loss_after=after,
+        eval_rows=len(eval_rows),
+        record={"provenance": run_provenance(model), "source": dict(source)},
     )
 
 
@@ -313,8 +310,14 @@ def _finish_sft_run(
     metrics: list[dict[str, float]],
     data_loss_before: float,
     data_loss_after: float,
+    eval_rows: int,
+    record: Mapping[str, object],
 ) -> SFTRunOutput:
-    """Write the checkpoint, if any, and ``run.json``."""
+    """Write the checkpoint, if any, and ``run.json``.
+
+    ``record`` holds ``provenance`` and ``source``. Its keys are added to
+    ``run.json`` next to the losses.
+    """
     checkpoint = config.checkpoint_path
     if checkpoint is not None:
         repro.save_checkpoint(
@@ -335,6 +338,7 @@ def _finish_sft_run(
         checkpoint_path=checkpoint,
         data_loss_before=data_loss_before,
         data_loss_after=data_loss_after,
+        eval_rows=eval_rows,
     )
     _atomic_text(
         output_path,
@@ -344,10 +348,12 @@ def _finish_sft_run(
                 "config_hash": repro.config_hash(config),
                 "data_loss_after": output.data_loss_after,
                 "data_loss_before": output.data_loss_before,
+                "eval_rows": output.eval_rows,
                 "losses": output.losses,
                 "metrics": output.metrics,
                 "seed": output.seed,
                 "step": output.step,
+                **record,
             },
             indent=2,
             sort_keys=True,

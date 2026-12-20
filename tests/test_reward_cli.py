@@ -18,6 +18,8 @@ import pytest
 import torch
 from torch.optim import AdamW
 
+from rlpost.batching import string_pairs
+from rlpost.provenance import TINY_SOURCE
 from rlpost.repro import seed_everything
 from rlpost.reward_engine import TINY_REWARD_PAIRS, run_reward_training, tiny_reward_config
 from rlpost.tiny_lm import TinyCharTokenizer, tiny_reward_model
@@ -101,7 +103,13 @@ class TestRunRewardTraining:
             config,
             N,
             TINY_REWARD_PAIRS,
-            TinyCharTokenizer(),
+            string_pairs(
+                TinyCharTokenizer(),
+                max_length=config.dataset.max_seq_length,
+                pad_token_id=0,
+            ),
+            eval_rows=TINY_REWARD_PAIRS,
+            source=TINY_SOURCE,
         )
         assert calls == [SEED]
 
@@ -170,7 +178,14 @@ class TestTrainRewardCommand:
             "metrics",
             "seed",
             "step",
+            "eval_rows",
+            "provenance",
+            "source",
         }
+        assert full_run["source"] == {"kind": "tiny"}
+        assert full_run["eval_rows"] == len(TINY_REWARD_PAIRS)
+        assert full_run["provenance"]["device"] == "cpu"
+        assert full_run["provenance"]["dtype"] == "float32"
 
         full_reward = _state(full_ckpt, "reward")
         resume_reward = _state(half_ckpt, "reward")
