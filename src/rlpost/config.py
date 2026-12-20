@@ -274,31 +274,83 @@ class AlignmentConfig(BaseConfig):
     )
 
 
+# Hub dataset API ``sha`` for Anthropic/hh-rlhf, looked up 2026-12-10.
+# ``lastModified`` was 2023-05-26T18:47:34.000Z. ``gated`` was false.
+# The datasets server on that date reported the default config as
+# ``chosen`` and ``rejected`` strings: train 160800 rows, test 8552.
+# Those strings are ``\n\nHuman:`` / ``\n\nAssistant:`` transcripts.
+HH_RLHF_DATASET = "Anthropic/hh-rlhf"
+HH_RLHF_REVISION = "09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa"
+# Stored slice. Not a measured sample size. The loader draws both
+# sets from one split after it drops bad rows, so the counts are the
+# sizes of those two sets, not a count of raw Hub rows.
+HH_RLHF_SLICE_SIZE = 1024
+HH_RLHF_HELD_OUT_SIZE = 128
+
+
 class DatasetConfig(BaseConfig):
     """Dataset and data loading configuration.
 
+    ``load_preferences`` reads ``dataset_name``, ``dataset_revision``,
+    ``dataset_split``, ``slice_size``, ``held_out_size``, and
+    ``max_seq_length``. ``load_hub_split`` reads
+    ``preprocessing_num_workers``. The shuffle seed is
+    ``TrainingConfig.seed``. ``batch_size`` is read by the trainers.
+    ``dataset_revision`` is a 40-character commit SHA. The loader rejects
+    any other string, including ``main``. ``slice_size`` and
+    ``held_out_size`` are the seeded train slice and the disjoint held-out
+    set. ``max_seq_length`` is the templated length above which a row is
+    dropped. It is not a truncation length.
+    ``preprocessing_num_workers`` is ``num_proc`` on the Hub load. ``0``
+    leaves that argument unset.
+
     Attributes:
-        dataset_name: Hugging Face dataset name or local path.
-        dataset_split: Which split to use ('train', 'validation', etc.).
-        dataset_size: How many leading pairs to keep. None keeps the split.
+        dataset_name: Hugging Face dataset id.
+        dataset_revision: Pinned commit SHA of that dataset.
+        dataset_split: Which Hub split to load. The held-out set is drawn
+            from this split. It is not a second Hub split.
+        slice_size: How many kept rows go in the train slice.
+        held_out_size: How many other kept rows go in the held-out set.
         batch_size: Batch size for training.
-        max_seq_length: Maximum sequence length (longer sequences are truncated).
-        preprocessing_num_workers: Number of workers for data preprocessing.
+        max_seq_length: Drop a row whose templated prompt or completion
+            is longer than this. Do not truncate it.
+        preprocessing_num_workers: Workers for the Hub load. 0 omits
+            ``num_proc``.
     """
 
     dataset_name: str = Field(
-        default="Anthropic/hh-rlhf",
-        description="Hugging Face dataset name or local path",
+        default=HH_RLHF_DATASET,
+        description="Hugging Face dataset id",
+    )
+    dataset_revision: str = Field(
+        default=HH_RLHF_REVISION,
+        description=(
+            "Pinned Hugging Face revision of the dataset. A 40-character "
+            "lowercase commit SHA. load_preferences rejects any other string, "
+            "including main."
+        ),
     )
     dataset_split: str = Field(
         default="train",
-        description="Dataset split ('train', 'validation', 'test', etc.)",
+        description=(
+            "Hub split to load. The train slice and the held-out set are both "
+            "drawn from this split."
+        ),
     )
-    dataset_size: int | None = Field(
-        default=None,
+    slice_size: int = Field(
+        default=HH_RLHF_SLICE_SIZE,
         ge=1,
         description=(
-            "Keep this many pairs from the start of the loaded split. None keeps the split."
+            "Kept rows in the seeded train slice. Drawn after mismatched "
+            "prefixes and over-length rows are dropped."
+        ),
+    )
+    held_out_size: int = Field(
+        default=HH_RLHF_HELD_OUT_SIZE,
+        ge=1,
+        description=(
+            "Kept rows in the seeded held-out set. Disjoint from the train "
+            "slice. Drawn from the same Hub split."
         ),
     )
     batch_size: int = Field(
@@ -309,12 +361,16 @@ class DatasetConfig(BaseConfig):
     max_seq_length: int = Field(
         default=512,
         ge=1,
-        description="Maximum sequence length (pads to this length)",
+        description=(
+            "Drop a row whose chat-template prompt or completion is longer "
+            "than this. The loader does not truncate, because a slice can "
+            "cut the turn-ending token."
+        ),
     )
     preprocessing_num_workers: int = Field(
         default=4,
         ge=0,
-        description="Number of workers for dataset preprocessing/tokenization",
+        description="Workers passed as num_proc to the Hub load. 0 omits num_proc.",
     )
 
 
@@ -430,9 +486,11 @@ class TrainingConfig(BaseConfig):
 
         The policy id is ``distilgpt2`` and ``policy_model_revision`` is
         empty. ``load_policy`` rejects that empty revision. The dataset
-        name is ``Anthropic/hh-rlhf`` and the batch size is 8. These are
+        id is ``Anthropic/hh-rlhf`` at ``HH_RLHF_REVISION``, with slice
+        ``HH_RLHF_SLICE_SIZE`` and held-out ``HH_RLHF_HELD_OUT_SIZE``.
+        The batch size is 8 and ``max_seq_length`` is 256. These are
         stored defaults. They are not a measured run. The tiny commands
-        overwrite the fields they use. There is no reference model id.
+        do not call ``load_preferences``. There is no reference model id.
 
         Returns:
             TrainingConfig with the toy overrides applied.
@@ -466,8 +524,11 @@ class TrainingConfig(BaseConfig):
                 advantage_normalization=True,
             ),
             dataset=DatasetConfig(
-                dataset_name="Anthropic/hh-rlhf",
+                dataset_name=HH_RLHF_DATASET,
+                dataset_revision=HH_RLHF_REVISION,
                 dataset_split="train",
+                slice_size=HH_RLHF_SLICE_SIZE,
+                held_out_size=HH_RLHF_HELD_OUT_SIZE,
                 batch_size=8,
                 max_seq_length=256,
                 preprocessing_num_workers=0,
@@ -484,7 +545,11 @@ class TrainingConfig(BaseConfig):
         response's ``lastModified`` was 2024-09-25T12:32:56Z, and the
         model was not gated. This is a stored default. It is not a
         measured run. Nothing in the commands calls ``load_policy`` on
-        it yet. There is no reference model id.
+        it yet. The dataset id is ``Anthropic/hh-rlhf`` at
+        ``HH_RLHF_REVISION``, looked up on 2026-12-10. The stored slice
+        is ``HH_RLHF_SLICE_SIZE`` and the held-out set is
+        ``HH_RLHF_HELD_OUT_SIZE``. The commands do not call
+        ``load_preferences`` yet. There is no reference model id.
 
         Returns:
             TrainingConfig.
@@ -518,8 +583,11 @@ class TrainingConfig(BaseConfig):
                 advantage_normalization=True,
             ),
             dataset=DatasetConfig(
-                dataset_name="Anthropic/hh-rlhf",
+                dataset_name=HH_RLHF_DATASET,
+                dataset_revision=HH_RLHF_REVISION,
                 dataset_split="train",
+                slice_size=HH_RLHF_SLICE_SIZE,
+                held_out_size=HH_RLHF_HELD_OUT_SIZE,
                 batch_size=32,
                 max_seq_length=512,
                 preprocessing_num_workers=4,

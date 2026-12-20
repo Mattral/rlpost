@@ -305,6 +305,27 @@ def chat_prompt_ids(
     return _template_ids(tokenizer, messages, add_generation_prompt=True)
 
 
+def chat_completion_ids(
+    tokenizer: PreTrainedTokenizerBase,
+    messages: Sequence[Mapping[str, str]],
+    completion: str,
+) -> list[int]:
+    """Token ids for the prompt messages plus one assistant completion.
+
+    ``add_generation_prompt`` is false. The list is not sliced. Slicing
+    it to ``max_length`` can drop the turn token the template wrote at
+    the end of the assistant turn. ``load_preferences`` drops a row
+    that does not fit instead of calling that slice.
+    """
+    if not isinstance(completion, str):
+        raise TypeError(f"completion must be a string, got {type(completion).__name__}")
+    return _template_ids(
+        tokenizer,
+        [*_messages(messages), {"role": "assistant", "content": completion}],
+        add_generation_prompt=False,
+    )
+
+
 def collate_chat_completions(
     tokenizer: PreTrainedTokenizerBase,
     prompts: Sequence[Sequence[Mapping[str, str]]],
@@ -325,7 +346,9 @@ def collate_chat_completions(
         tokenizer: Must have a ``chat_template``.
         prompts: One list of ``role`` / ``content`` messages per row.
         completions: Assistant text per row. Same length as ``prompts``.
-        max_length: Truncation length for the prompt ids and the full row.
+        max_length: Slice length for the prompt ids and the full row.
+            A slice can drop the final turn token. The dataset loader
+            does not pass a row that needs this slice.
         pad_token_id: Written into the padded columns.
 
     Returns:
@@ -347,14 +370,8 @@ def collate_chat_completions(
     rows: list[list[int]] = []
     prompt_lengths: list[int] = []
     for messages, completion in zip(prompts, completions, strict=True):
-        if not isinstance(completion, str):
-            raise TypeError(f"completion must be a string, got {type(completion).__name__}")
         prompt_ids = chat_prompt_ids(tokenizer, messages)[:max_length]
-        full_ids = _template_ids(
-            tokenizer,
-            list(messages) + [{"role": "assistant", "content": completion}],
-            add_generation_prompt=False,
-        )[:max_length]
+        full_ids = chat_completion_ids(tokenizer, messages, completion)[:max_length]
         if not full_ids:
             raise ValueError("a row has no tokens")
         rows.append(full_ids)
