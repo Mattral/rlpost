@@ -13,8 +13,8 @@ Unit-tested on CPU. No GPU benchmark yet.
 
 Check on 2026-12-20, Python 3.12.3, torch 2.15.0, `.venv`. The CPU wheel index was not reachable from that machine, so torch is the PyPI build (`2.15.0+cu132`), run on CPU with no GPU present. That machine is not the one behind the earlier counts, so the time is not comparable to them.
 
-- `pytest --collect-only -q` collects 301 tests. The per-file counts sum to 301.
-- `pytest -q` exits 0 and prints 301 progress marks. The shell clock around that command read 188.1s.
+- `pytest --collect-only -q` collects 300 tests. The per-file counts sum to 300.
+- `pytest -q` exits 0 and prints 300 progress marks. The shell clock around that command read 198.3s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
 - Three `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split. One would run `run-dpo` on both.
 

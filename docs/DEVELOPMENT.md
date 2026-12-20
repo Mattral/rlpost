@@ -27,7 +27,7 @@ Without the lock, the same extra is:
 pip install -e ".[test]"
 ```
 
-That command resolves torch from PyPI. There is no `[lora]` extra and no `[train]` extra. Nothing imports peft. Weights & Biases is optional. DPO and PPO try to import it when the module loads. They call `wandb.log` only when `log_to_wandb` is true and that import succeeded. SFT and the reward loop do not import it.
+That command resolves torch from PyPI. There is no `[lora]` extra and no `[train]` extra. Nothing imports peft. Nothing imports wandb. Per-step metrics are in each command's `run.json`.
 
 Then:
 

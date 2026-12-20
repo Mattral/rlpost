@@ -1958,15 +1958,21 @@ Cover:
     `tests/test_provenance.py` builds a git repository in `tmp_path`.
     The Qwen plus HH-RLHF `run-dpo` test is `@pytest.mark.slow` and
     was not run.
-  - 2026-12-20. Open, not changed here. `log_to_wandb` is read by
-    DPO and PPO only. `run_sft_training` and `run_reward_training` do
-    not read it, and both YAML files set it to true, so with
-    `--config` it does nothing on those two commands. Nothing in
-    `src/` calls `wandb.init`. With wandb installed, `run-dpo --model`
-    on a YAML with `log_to_wandb: true` would call `wandb.log` with no
-    run. The test YAML sets it false. Settle this before S0.10 or
-    S1.2: wire it into all three loops with an init, or set the YAML
-    files to false.
+  - 2026-12-20. `log_to_wandb` was read by DPO and PPO only.
+    `run_sft_training` and `run_reward_training` did not read it, and
+    both YAML files set it to true, so with `--config` it did nothing
+    on those two commands. Nothing in `src/` called `wandb.init`, so
+    with wandb installed `run-dpo --model` would have called
+    `wandb.log` with no run. On the PR #36 review W&B was removed, not
+    wired. `log_to_wandb` is gone from `TrainingConfig`, `toy_mode`,
+    `default_config`, both YAML files, and the four tiny configs. The
+    wandb import, `wandb.log`, and `wandb.define_metric` are gone from
+    `dpo_engine.py` and `ppo_engine.py`, with `PPOTrainer.use_wandb`.
+    With `extra="forbid"`, a YAML or a constructor that still sets
+    `log_to_wandb` raises, and a test checks both. The two tests that
+    checked `wandb.log` calls were deleted with the code. Per-step
+    metrics stay in `run.json`. `git grep -n -w wandb -- src configs
+    pyproject.toml` returns nothing. See the S1.2 note.
   - Pytest on 2026-12-20, `.venv`, Python 3.12.3: 301 passed.
     `pytest --collect-only -q` lists per-file counts that sum to 301.
     `pytest -q` exited 0 and printed 301 progress marks. The shell
@@ -1980,6 +1986,11 @@ Cover:
     `+cpu` wheel. Three tests are `@pytest.mark.slow` and were not
     run: the Qwen download, the HH-RLHF download, and `run-dpo` on
     both.
+  - Pytest after the W&B removal, 2026-12-20, same machine and venv:
+    300 passed. Two `wandb.log` tests left with the code, and one
+    test that `log_to_wandb` raises was added. The per-file counts sum
+    to 300. `pytest -q` exited 0 and printed 300 progress marks. The
+    shell clock read 198.3s. Ruff check and ruff format check pass.
 
 ### [ ] S0.11e-c2 Wire the loaders into PPO
 - Depends on: S0.11e-c1, because PPO needs a reward model from
@@ -2218,6 +2229,11 @@ Write `benchmarks/PREREG.md` **before** any GPU run. It fixes:
     the chat template are S0.11e-a. The fixed dataset slice is
     S0.11e-b. Wiring those into the commands, and using the stored
     reference log-probs, are S0.11e-c.
+  - 2026-12-20. W&B logging was removed on PR #36 (S0.11e-c1). The
+    per-step and final metrics this harness needs are in each
+    command's `run.json`. W&B may come back only as an optional extra,
+    with `wandb.init`, a run name, and a test, and never as a field
+    that some loops ignore.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -2329,3 +2345,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-10 · S0.11e-b · Identical completions and empty or whitespace-only completions are dropped and counted. Indexes are shuffled before parsing, and parsing stops once the slice and the held-out set are full. Drop counts cover the examined rows only. 277 passed. The slow Hub download was not run. · 778067e
 - 2026-12-20 · S0.11e-c · Split into S0.11e-c1 (SFT, reward, and DPO wiring) and S0.11e-c2 (PPO: the reward model from a train-reward output and the stored reference log-probs). · 136f2c9
 - 2026-12-20 · S0.11e-c1 · `train-sft`, `train-reward`, and `run-dpo` take `--model`, `--dataset`, and `--config`. One loop per method with a collator. `run.json` records git, versions, device, dtype, the model pin, and the dataset record. The identical check strips. 301 passed. The slow Qwen and HH-RLHF tests were not run. · b87bab6
+- 2026-12-20 · S0.11e-c1 · W&B removed: `log_to_wandb`, the wandb import, `wandb.log`, and `wandb.define_metric` are gone. A YAML that sets `log_to_wandb` raises. 300 passed. · f609644
