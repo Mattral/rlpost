@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from importlib import metadata
@@ -46,6 +47,20 @@ SEED = 7
 
 _QWEN_ID = "Qwen/Qwen2.5-0.5B-Instruct"
 _QWEN_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Typer's error panel without colour codes, box characters, or line breaks.
+
+    CI sets a colour terminal, and rich then colours each ``--flag`` in the
+    message, so a plain substring check would miss it.
+    """
+    text = _ANSI.sub("", text)
+    text = re.sub(r"[│╭╮╰╯─]", " ", text)
+    return " ".join(text.split())
+
 
 _PROVENANCE_KEYS = {
     "device",
@@ -278,7 +293,7 @@ class TestModeFlags:
             check=False,
         )
         assert proc.returncode != 0
-        assert "--config" in proc.stderr
+        assert "--config go together" in _plain(proc.stderr)
         assert not (out / "run.json").exists()
 
     def test_tiny_with_model_does_not_train(
@@ -296,7 +311,7 @@ class TestModeFlags:
             check=False,
         )
         assert proc.returncode != 0
-        assert "--tiny" in proc.stderr
+        assert "Do not pass --model, --dataset, or --config" in _plain(proc.stderr)
         assert not (out / "run.json").exists()
 
 
