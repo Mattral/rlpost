@@ -13,8 +13,8 @@ Unit-tested on CPU. No GPU benchmark yet. The S0.10 note in [ROADMAP.md](ROADMAP
 
 Check on 2026-12-21, Python 3.12.3, torch 2.15.0+cpu, `.venv`. The 2026-12-20 clock was measured on another machine (PyPI torch `2.15.0+cu132`), so this clock is its own measurement.
 
-- `pytest --collect-only -q` collects 315 tests. The per-file counts sum to 315.
-- `pytest -q` exits 0 and prints 315 progress marks. The shell clock around that command read 138.98s.
+- `pytest --collect-only -q` collects 316 tests. The per-file counts sum to 316.
+- `pytest -q` exits 0 and prints 316 progress marks. The shell clock around that command read 144.24s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
 - Three `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split. One would run `run-dpo` on both.
 - Tests marked `gpu` are not in that count. The default command does not collect them.

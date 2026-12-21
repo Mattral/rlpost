@@ -2181,12 +2181,13 @@ Cover:
     package floor stays `torch>=2.15`.
   - 2026-12-21. The cu126 index still has no `torch>=2.15` wheel. The smoke
     used `torch==2.14.1+cu126` in a gitignored `.venv-cu126`. The package
-    floor stays `torch>=2.15`. Quadro P2000, driver 553.09, 5120 MiB,
+    floor at the smoke was `torch>=2.15`. Quadro P2000, driver 553.09, 5120 MiB,
     compute capability (6, 1), torch CUDA 12.6. Smoke test, not a benchmark.
     `pytest -q` in `.venv-cu126` on that wheel exited 0 and printed 315
-    progress marks. The suite that matches CI is `.venv` with
-    `torch==2.15.0+cpu`: the `pytest --collect-only -q` per-file counts
-    sum to 315, and `pytest -q` printed 315 progress marks.
+    progress marks. That count is the tree before the meta-device SFT
+    test. The suite that matches CI, remeasured the same day on `.venv`
+    with `torch==2.15.0+cpu`, has per-file counts summing to 316, and
+    `pytest -q` printed 316 progress marks.
   - 2026-12-21. `HuggingFaceTB/SmolLM2-135M-Instruct` at
     `12fd25f77366fa6b3b4b768ec3050bf629380bac`,
     `HuggingFaceTB/SmolLM-135M-Instruct` at
@@ -2200,8 +2201,10 @@ Cover:
     did not load it.
   - 2026-12-21. The model was the local tiny Llama from
     `tests/hf_fixtures.py` `save_tiny_hf`: 2 layers, hidden 32, vocab 16,
-    `max_position_embeddings` 128. The revision string was
-    `0123456789abcdef0123456789abcdef01234567`. `from_pretrained` does
+    `max_position_embeddings` 128. The revision string is the local
+    fixture `FAKE_SHA` in `tests/hf_fixtures.py`,
+    `0123456789abcdef0123456789abcdef01234567`, not a Hub commit.
+    `from_pretrained` does
     not check a revision on a local directory. The dataset was
     `Anthropic/hh-rlhf` at `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`,
     dtype float32, seed 7, batch size 1, slice 8, held-out 2,
@@ -2227,6 +2230,10 @@ Cover:
     train-reward 17817600 bytes, run-dpo 18078720 bytes. The
     `nvidia-smi` figure includes the CUDA context. Smoke test, not a
     benchmark. No speed number is recorded.
+  - 2026-12-21. That `pytest -q` on `torch==2.14.1+cu126` is the one run
+    of this wheel: 315 passed, 0 failed. The package floor is now
+    `torch>=2.14`. CI still installs `torch==2.15.0+cpu` from
+    `requirements-cpu.txt` and does not run 2.14.1.
 
 ---
 
@@ -2396,3 +2403,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-20 · S0.11e-c1 · `train-sft`, `train-reward`, and `run-dpo` take `--model`, `--dataset`, and `--config`. One loop per method with a collator. `run.json` records git, versions, device, dtype, the model pin, and the dataset record. The identical check strips. 301 passed. The slow Qwen and HH-RLHF tests were not run. · b87bab6
 - 2026-12-20 · S0.11e-c1 · W&B removed: `log_to_wandb`, the wandb import, `wandb.log`, and `wandb.define_metric` are gone. A YAML that sets `log_to_wandb` raises. 300 passed. · f609644
 - 2026-12-21 · S0.10 · `train-sft`, `train-reward`, and `run-dpo` take `--device` (`cpu` or `cuda`). A CPU batch going to CUDA is pinned. Adam moments follow the parameter on load. `run-ppo` has no `--device`. P2000 fp32 smoke on the local tiny model: 20 SFT steps, a 5-step resume, 20 reward steps, and 20 DPO steps. PPO was not run. Smoke test, not a benchmark. 315 passed. · fec6c1b
+- 2026-12-21 · S0.10 · The torch floor is `torch>=2.14` after one `pytest -q` on `2.14.1+cu126` (315 passed, 0 failed). CI stays on `torch==2.15.0+cpu`. An SFT forward records the batch device and fails when that device stays CPU. 316 passed. · d6ada6c
