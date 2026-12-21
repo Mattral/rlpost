@@ -65,6 +65,8 @@ The package floor stays `torch>=2.15`. That floor was checked on torch 2.15. `to
 
 `run-dpo --tiny` trains `tiny_lm` on CPU and writes `{output_dir}/run.json`. Without `--tiny` it exits non-zero and does not download a model.
 
+`train-sft`, `train-reward`, and `run-dpo` take `--device`. The default is `cpu`. `cuda` moves the model before the optimizer is built and copies each batch onto it. `run-ppo` has no `--device`.
+
 `python train.py` exits 2.
 
 ## Reporting a vulnerability
