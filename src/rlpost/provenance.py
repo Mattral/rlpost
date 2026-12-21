@@ -78,7 +78,7 @@ def run_provenance(model: nn.Module, *, repo_dir: str | Path | None = None) -> d
     """Git state, library versions, and the model's device and dtype.
 
     ``device`` and ``dtype`` come from the first parameter of ``model``.
-    The loops do not move a model, so this is where the run happened.
+    The training loops leave the module where the caller put it.
     """
     parameter = next(model.parameters(), None)
     if parameter is None:

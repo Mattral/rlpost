@@ -23,6 +23,7 @@ from torch.optim import AdamW
 
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
+from rlpost.device import module_device, tensor_to_device
 from rlpost.ops import clip_gradients, gather_logprobs
 from rlpost.provenance import run_provenance
 
@@ -549,6 +550,18 @@ class DPOTrainer:
         """
         self.policy_model.train()
         self.reference_model.eval()
+        policy_device = module_device(self.policy_model)
+        reference_device = module_device(self.reference_model)
+        if reference_device != policy_device:
+            raise RuntimeError(
+                f"reference parameters are on {reference_device} and the policy is on {policy_device}"
+            )
+        chosen_input_ids = tensor_to_device(chosen_input_ids, policy_device)
+        chosen_attention_mask = tensor_to_device(chosen_attention_mask, policy_device)
+        chosen_completion_mask = tensor_to_device(chosen_completion_mask, policy_device)
+        rejected_input_ids = tensor_to_device(rejected_input_ids, policy_device)
+        rejected_attention_mask = tensor_to_device(rejected_attention_mask, policy_device)
+        rejected_completion_mask = tensor_to_device(rejected_completion_mask, policy_device)
 
         policy_chosen_log_probs = self.compute_log_probs(
             self.policy_model,

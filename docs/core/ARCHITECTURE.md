@@ -2,7 +2,7 @@
 
 This note is not a measured result. The module-by-module map, with tensor shapes and test status, is [CODE_MAP.md](../CODE_MAP.md).
 
-`train.py` exits with status 2. S0.4 removed `DistributedPPOEngine`. The PPO update is `PPOTrainer` in `src/rlpost/ppo_engine.py`. The four `--tiny` commands train on CPU. `train-sft`, `train-reward`, and `run-dpo` also take `--model`, `--dataset`, and `--config`, which load a pinned Hugging Face model through [S0.11e-a](../../ROADMAP.md#s011e-a-model-and-tokenizer-loading) and the HH-RLHF slice through [S0.11e-b](../../ROADMAP.md#s011e-b-dataset-loading). `run-ppo` does not load a model id yet.
+`train.py` exits with status 2. S0.4 removed `DistributedPPOEngine`. The PPO update is `PPOTrainer` in `src/rlpost/ppo_engine.py`. The four `--tiny` commands train on CPU by default. `train-sft`, `train-reward`, and `run-dpo` take `--device` (`cpu` or `cuda`) and also take `--model`, `--dataset`, and `--config`, which load a pinned Hugging Face model through [S0.11e-a](../../ROADMAP.md#s011e-a-model-and-tokenizer-loading) and the HH-RLHF slice through [S0.11e-b](../../ROADMAP.md#s011e-b-dataset-loading). `run-ppo` does not load a model id yet.
 
 What the remaining code does:
 

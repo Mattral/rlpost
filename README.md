@@ -9,14 +9,15 @@ The repository was formerly [Improving-LLM-Models-with-RLHF-PPO-DPO](https://git
 
 ## Measured scope
 
-Unit-tested on CPU. No GPU benchmark yet.
+Unit-tested on CPU. No GPU benchmark yet. The S0.10 note in [ROADMAP.md](ROADMAP.md) is a smoke test, not a benchmark.
 
-Check on 2026-12-20, Python 3.12.3, torch 2.15.0, `.venv`. The CPU wheel index was not reachable from that machine, so torch is the PyPI build (`2.15.0+cu132`), run on CPU with no GPU present. That machine is not the one behind the earlier counts, so the time is not comparable to them.
+Check on 2026-12-21, Python 3.12.3, torch 2.15.0+cpu, `.venv`. The 2026-12-20 clock was measured on another machine (PyPI torch `2.15.0+cu132`), so this clock is its own measurement.
 
-- `pytest --collect-only -q` collects 300 tests. The per-file counts sum to 300.
-- `pytest -q` exits 0 and prints 300 progress marks. The shell clock around that command read 198.3s.
+- `pytest --collect-only -q` collects 316 tests. The per-file counts sum to 316.
+- `pytest -q` exits 0 and prints 316 progress marks. The shell clock around that command read 144.24s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
 - Three `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split. One would run `run-dpo` on both.
+- Tests marked `gpu` are not in that count. The default command does not collect them.
 
 Recount after you change tests:
 
@@ -40,7 +41,8 @@ There is no coverage number in this README. A green coverage run has not been re
 | `src/rlpost/batching.py` | Collators. The string ones serve `--tiny`. The chat-template ones serve `--model`. |
 | `src/rlpost/provenance.py` | The git SHA and dirty flag, library versions, device, dtype, model, and dataset that `run.json` records. |
 | `src/rlpost/dataset.py` | HH-RLHF preference loader. Indexes are shuffled, then parsed until the slice and the held-out set are full. Unparsed rows, mismatched prefixes, empty completions, identical completions, and over-length rows are dropped. `train-sft`, `train-reward`, and `run-dpo` call it with `--dataset`. |
-| `src/rlpost/cli.py` | Four Typer commands. Each `--tiny` path trains on CPU. Three of them also take `--model`, `--dataset`, and `--config`. See below. |
+| `src/rlpost/device.py` | Places a batch on the module device. A CPU tensor going to CUDA is pinned, then copied. |
+| `src/rlpost/cli.py` | Four Typer commands. `train-sft`, `train-reward`, and `run-dpo` take `--device` (default `cpu`) plus either `--tiny` or `--model`, `--dataset`, and `--config`. `run-ppo` stays `--tiny` and has no `--device`. See below. |
 | `train.py` | Exits with status 2. It does not call `PPOTrainer`. |
 | `configs/` | YAML for a toy run and a default run. |
 
@@ -64,7 +66,7 @@ loss            = -logsigmoid(chosen_reward - rejected_reward).mean()
 
 Parity is against TRL 1.17.1 `DPOTrainer._compute_loss` (`loss_type` sigmoid, `label_smoothing` 0). That method sums completion-token log-probs the same way. On CPU, torch 2.15, the tiny Llama, the loss matched within `1e-6`. The logged mean of the sums matched within `1e-5`. The measured gap on that mean was `1.907e-6` on the two batch-of-2 layouts, seeds 0–5. On the batch of 4 the largest |loss − TRL loss| was `1.1920928955078125e-07`, the largest |gradient| gap was `8.940696716308594e-08`, and the largest logged-mean gap was `1.9073486328125e-06`.
 
-`python -m rlpost.cli run-dpo --tiny` trains `tiny_lm` on CPU. It does not download a model. Without `--tiny` the command exits non-zero and writes no `run.json`.
+`python -m rlpost.cli run-dpo --tiny` trains `tiny_lm` on CPU. It does not download a model. With neither `--tiny` nor `--model`, the command exits non-zero and writes no `run.json`.
 
 ## PPO
 
@@ -107,13 +109,15 @@ python -m rlpost.cli run-ppo --tiny --steps 2 --output-dir ./outputs/ppo-tiny
 python -m rlpost.cli run-dpo --tiny --steps 2 --output-dir ./outputs/dpo-tiny
 ```
 
-`train-sft --tiny` builds one tiny Llama and trains it on CPU. It does not download a model. Without `--tiny` the command exits non-zero and writes no `run.json`. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Policy weights match with `torch.equal`.
+`train-sft`, `train-reward`, and `run-dpo` take `--device`. The default is `cpu`. `cuda` moves the model before the optimizer is built, and each batch is copied onto that device. `cuda` requires a CUDA build of torch. `run-ppo` has no `--device`. The commands below leave the default in place.
 
-`train-reward --tiny` builds one tiny sequence scorer and trains it on CPU. It does not download a model. Without `--tiny` the command exits non-zero and writes no `run.json`. The same 4-step and 2-plus-2 check matches losses, metrics, and the reward weights.
+`train-sft --tiny` builds one tiny Llama and trains it on CPU. It does not download a model. With neither `--tiny` nor `--model`, the command exits non-zero and writes no `run.json`. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Policy weights match with `torch.equal`.
+
+`train-reward --tiny` builds one tiny sequence scorer and trains it on CPU. It does not download a model. With neither `--tiny` nor `--model`, the command exits non-zero and writes no `run.json`. The same 4-step and 2-plus-2 check matches losses, metrics, and the reward weights.
 
 `run-ppo --tiny` builds one tiny Llama, a value head, and freezes a copy of that initial policy as the reference. It does not download a model. The prompts are a fixed list. The reward on each row is the sum of the response-window token ids. Pad id 0 adds nothing, and EOS is included. That sum is written on the last real response token. Without `--tiny` the command exits non-zero and writes no `run.json`. At step 0 the reference matches the policy, so on the response mask the ratio is 1, the KL is 0 for `k2` and `k3`, and the clip fraction is 0. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Policy, value, and reference weights match with `torch.equal`.
 
-`run-dpo --tiny` builds one tiny Llama and freezes a copy of that initial policy as the reference. It tokenizes a fixed list of preference strings and takes `--steps` updates on CPU. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. At step 0 the loss is ln 2, within absolute tolerance `1e-6`, and the margin is 0. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Weights match with `torch.equal`.
+`run-dpo --tiny` builds one tiny Llama and freezes a copy of that initial policy as the reference. It tokenizes a fixed list of preference strings and takes `--steps` updates on CPU. With neither `--tiny` nor `--model`, the command exits non-zero and writes no `run.json`. `--checkpoint` writes a checkpoint at the end. `--resume` loads that file first. At step 0 the loss is ln 2, within absolute tolerance `1e-6`, and the margin is 0. A test runs 4 steps in one process and 2 plus 2 across processes. Losses and metrics match with `==`. Weights match with `torch.equal`.
 
 ### A pinned model and HH-RLHF
 

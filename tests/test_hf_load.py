@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import torch
+from tests.hf_fixtures import FAKE_SHA
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
@@ -35,7 +36,7 @@ from rlpost.ppo_engine import PPOTrainer
 
 disable_progress_bar()
 
-_SHA = "0123456789abcdef0123456789abcdef01234567"
+_SHA = FAKE_SHA
 _TEMPLATE = (
     "{% for message in messages %}"
     "{{ message['role'] }} {{ message['content'] }} <turn> "

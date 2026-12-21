@@ -27,7 +27,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "torch>=2.15",
+    "torch>=2.14",
     "transformers>=5.22",
     "datasets>=5.1",
     "pydantic>=2.14",

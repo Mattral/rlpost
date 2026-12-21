@@ -2171,13 +2171,69 @@ Cover:
   - CPU pytest after that rewrite: 79 collected, 68 passed, 11 failed. The 11
     names are unchanged. Ruff check and format check pass.
 
-### [ ] S0.10 P2000 CUDA smoke test (optional)
+### [x] S0.10 P2000 CUDA smoke test (optional)
 - Use the cu126 wheel, fp32, a tiny model, and run 20 steps each of SFT, DPO and PPO.
 - This catches device and dtype bugs only. **It is not a benchmark.**
+- Branch: `test/S0.10-p2000-smoke`. PR #37.
 - Notes:
   - 2026-11-02: the cu126 index has no torch 2.15.0 wheel. The newest stable
     wheel is `torch==2.14.1`. `docs/DEVELOPMENT.md` names that install. The
     package floor stays `torch>=2.15`.
+  - 2026-12-21. The cu126 index still has no `torch>=2.15` wheel. The smoke
+    used `torch==2.14.1+cu126` in a gitignored `.venv-cu126`. The package
+    floor at the smoke was `torch>=2.15`. Quadro P2000, driver 553.09, 5120 MiB,
+    compute capability (6, 1), torch CUDA 12.6. Smoke test, not a benchmark.
+    `pytest -q` in `.venv-cu126` on that wheel exited 0 and printed 315
+    progress marks. That count is the tree before the meta-device SFT
+    test. The suite that matches CI, remeasured the same day on `.venv`
+    with `torch==2.15.0+cpu`, has per-file counts summing to 316, and
+    `pytest -q` printed 316 progress marks.
+  - 2026-12-21. `HuggingFaceTB/SmolLM2-135M-Instruct` at
+    `12fd25f77366fa6b3b4b768ec3050bf629380bac`,
+    `HuggingFaceTB/SmolLM-135M-Instruct` at
+    `b5f4b394abe60fe0e4d666139e57bfce520302a9`, and
+    `HuggingFaceTB/SmolLM2-360M-Instruct` at
+    `a10cc1512eabd3dde888204e902eca88bddb4951` each have pad id 2 equal to
+    the `<|im_end|>` turn EOS. `load_policy` rejects that. They were not
+    used. `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775` passes `load_policy`. An
+    fp32 policy, reference, and AdamW do not fit in 5 GB, so the smoke
+    did not load it.
+  - 2026-12-21. The model was the local tiny Llama from
+    `tests/hf_fixtures.py` `save_tiny_hf`: 2 layers, hidden 32, vocab 16,
+    `max_position_embeddings` 128. The revision string is the local
+    fixture `FAKE_SHA` in `tests/hf_fixtures.py`,
+    `0123456789abcdef0123456789abcdef01234567`, not a Hub commit.
+    `from_pretrained` does
+    not check a revision on a local directory. The dataset was
+    `Anthropic/hh-rlhf` at `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`,
+    dtype float32, seed 7, batch size 1, slice 8, held-out 2,
+    `max_seq_length` 64, `preprocessing_num_workers` 0. The WordLevel
+    tokenizer maps almost every HH word to unk. 64 train rows were
+    examined, 54 were `over_length`, and 8 train plus 2 held-out were
+    kept. `train-sft` took 20 steps and then 5 more from that checkpoint
+    (step 25). `train-reward` and `run-dpo` took 20 steps each. Losses
+    were finite. `provenance.device` was `cuda:0` and the dtype was
+    float32. `pin_memory` ran on the CUDA copy. A checkpoint written on
+    CUDA loaded into a CPU module and back onto CUDA, and the Adam
+    moment tensors were on the parameter device.
+  - 2026-12-21. There is no `DataLoader`. The collators build CPU
+    tensors. `tensor_to_device` pins a CPU tensor on the way to CUDA.
+    `--device` on `train-sft`, `train-reward`, and `run-dpo` defaults
+    to `cpu`. `cuda` moves the module before AdamW is built. `run-ppo`
+    has no `--device`. PPO was not run. S0.11e-c2 is not done.
+  - 2026-12-21. Peak GPU memory during each command, sampled with
+    `nvidia-smi --query-gpu=memory.used`: train-sft 1759 MiB, the
+    5-step resume 1767 MiB, train-reward 1759 MiB, run-dpo 1759 MiB.
+    `torch.cuda.max_memory_allocated` after a reset at the start of
+    the command: train-sft 17620992 bytes, the resume 17576448 bytes,
+    train-reward 17817600 bytes, run-dpo 18078720 bytes. The
+    `nvidia-smi` figure includes the CUDA context. Smoke test, not a
+    benchmark. No speed number is recorded.
+  - 2026-12-21. That `pytest -q` on `torch==2.14.1+cu126` is the one run
+    of this wheel: 315 passed, 0 failed. The package floor is now
+    `torch>=2.14`. CI still installs `torch==2.15.0+cpu` from
+    `requirements-cpu.txt` and does not run 2.14.1.
 
 ---
 
@@ -2346,3 +2402,5 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-20 · S0.11e-c · Split into S0.11e-c1 (SFT, reward, and DPO wiring) and S0.11e-c2 (PPO: the reward model from a train-reward output and the stored reference log-probs). · 136f2c9
 - 2026-12-20 · S0.11e-c1 · `train-sft`, `train-reward`, and `run-dpo` take `--model`, `--dataset`, and `--config`. One loop per method with a collator. `run.json` records git, versions, device, dtype, the model pin, and the dataset record. The identical check strips. 301 passed. The slow Qwen and HH-RLHF tests were not run. · b87bab6
 - 2026-12-20 · S0.11e-c1 · W&B removed: `log_to_wandb`, the wandb import, `wandb.log`, and `wandb.define_metric` are gone. A YAML that sets `log_to_wandb` raises. 300 passed. · f609644
+- 2026-12-21 · S0.10 · `train-sft`, `train-reward`, and `run-dpo` take `--device` (`cpu` or `cuda`). A CPU batch going to CUDA is pinned. Adam moments follow the parameter on load. `run-ppo` has no `--device`. P2000 fp32 smoke on the local tiny model: 20 SFT steps, a 5-step resume, 20 reward steps, and 20 DPO steps. PPO was not run. Smoke test, not a benchmark. 315 passed. · fec6c1b
+- 2026-12-21 · S0.10 · The torch floor is `torch>=2.14` after one `pytest -q` on `2.14.1+cu126` (315 passed, 0 failed). CI stays on `torch==2.15.0+cpu`. An SFT forward records the batch device and fails when that device stays CPU. 316 passed. · d6ada6c
