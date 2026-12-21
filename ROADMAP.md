@@ -2174,7 +2174,7 @@ Cover:
 ### [x] S0.10 P2000 CUDA smoke test (optional)
 - Use the cu126 wheel, fp32, a tiny model, and run 20 steps each of SFT, DPO and PPO.
 - This catches device and dtype bugs only. **It is not a benchmark.**
-- Branch: `test/S0.10-p2000-smoke`.
+- Branch: `test/S0.10-p2000-smoke`. PR #37.
 - Notes:
   - 2026-11-02: the cu126 index has no torch 2.15.0 wheel. The newest stable
     wheel is `torch==2.14.1`. `docs/DEVELOPMENT.md` names that install. The
