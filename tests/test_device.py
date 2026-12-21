@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import re
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,17 @@ def test_check_device_rejects_other_names() -> None:
 
 def test_run_ppo_has_no_device_flag() -> None:
     assert "device" not in inspect.signature(run_ppo).parameters
+    for command in (train_sft, train_reward, run_dpo):
+        default = inspect.signature(command).parameters["device"].default
+        assert default.default == "cpu"
+
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(text: str) -> str:
+    """Rich text without colour codes or line breaks."""
+    return " ".join(_ANSI.sub("", text).split())
 
 
 def _refuse_cuda(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -101,11 +113,18 @@ def _tiny_call(output_dir: Path, device: str) -> dict[str, object]:
     }
 
 
-def test_train_sft_cuda_without_cuda_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_train_sft_cuda_without_cuda_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     _refuse_cuda(monkeypatch)
     with pytest.raises(typer.Exit) as caught:
         train_sft(**_tiny_call(tmp_path, "cuda"))
     assert caught.value.exit_code == 1
+    captured = capsys.readouterr()
+    text = _plain(captured.out + captured.err)
+    assert "CUDA was requested" in text
+    assert "torch.cuda.is_available() is false" in text
+    assert not (tmp_path / "run.json").exists()
 
 
 def test_train_reward_cuda_without_cuda_exits(
@@ -152,6 +171,62 @@ def test_commands_place_the_module_before_training(
     train_reward(**_tiny_call(tmp_path / "reward", "cpu"))
     run_dpo(**_tiny_call(tmp_path / "dpo", "cpu"))
     assert seen.count(torch.device("cpu")) >= 4
+
+
+class _MetaRecorder(nn.Module):
+    """One meta parameter. Forward records the batch device and stops.
+
+    Meta needs no CUDA and holds no data. The collator still builds CPU
+    tensors. A loop that forwards those tensors unchanged records ``cpu``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.anchor = nn.Parameter(torch.empty(1, device="meta"))
+        self.seen: list[str] = []
+
+    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> None:
+        del attention_mask
+        self.seen.append(input_ids.device.type)
+        raise RuntimeError("batch device recorded")
+
+
+def test_sft_forwards_the_batch_on_the_parameter_device(tmp_path: Path) -> None:
+    """The SFT loop forwards the collator batch on the parameter device.
+
+    On main the loop passes the CPU batch straight to the model, so the
+    recorded device is ``cpu`` and this assertion fails.
+    """
+    model = _MetaRecorder()
+    config = tiny_sft_config(
+        output_dir=str(tmp_path),
+        seed=7,
+        batch_size=2,
+        checkpoint_path=None,
+    )
+    optimizer = AdamW(
+        model.parameters(),
+        lr=config.optimization.learning_rate,
+        weight_decay=config.optimization.weight_decay,
+    )
+    collate = string_completions(
+        TinyCharTokenizer(),
+        max_length=config.dataset.max_seq_length,
+        pad_token_id=TinyCharTokenizer.pad_token_id,
+    )
+    with pytest.raises(RuntimeError, match="batch device recorded"):
+        run_sft_training(
+            model,
+            optimizer,
+            config,
+            1,
+            TINY_SFT_ROWS,
+            collate,
+            eval_rows=TINY_SFT_ROWS,
+            source=TINY_SOURCE,
+        )
+    assert model.seen
+    assert model.seen == ["meta"]
 
 
 def test_sft_moves_batches_onto_the_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
