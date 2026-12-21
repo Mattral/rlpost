@@ -27,6 +27,7 @@ from torch.optim import AdamW
 
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
+from rlpost.device import module_device, tensors_to_device
 from rlpost.ops import clip_gradients
 from rlpost.provenance import run_provenance
 
@@ -190,7 +191,9 @@ def sft_data_loss(
     count = 0.0
     with torch.no_grad():
         for start in range(0, len(rows), batch_size):
-            batch = collate(rows[start : start + batch_size])
+            batch = tensors_to_device(
+                collate(rows[start : start + batch_size]), module_device(model)
+            )
             outputs = model(
                 input_ids=batch["input_ids"],
                 attention_mask=batch["attention_mask"],
@@ -268,7 +271,10 @@ def run_sft_training(
     clip = config.optimization.max_grad_norm
     for _ in range(n_steps):
         indices = repro.sample_batch_indices(len(rows), batch_size)
-        batch = collate([rows[index] for index in indices])
+        batch = tensors_to_device(
+            collate([rows[index] for index in indices]),
+            module_device(model),
+        )
         model.train()
         outputs = model(
             input_ids=batch["input_ids"],

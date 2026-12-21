@@ -27,6 +27,7 @@ from torch.optim import AdamW
 
 import rlpost.repro as repro
 from rlpost.config import TrainingConfig
+from rlpost.device import module_device, tensors_to_device
 from rlpost.ops import clip_gradients
 from rlpost.provenance import run_provenance
 
@@ -208,7 +209,9 @@ def score_preference_pairs(
     rejected_parts: list[torch.Tensor] = []
     with torch.no_grad():
         for start in range(0, len(rows), batch_size):
-            batch = collate(rows[start : start + batch_size])
+            batch = tensors_to_device(
+                collate(rows[start : start + batch_size]), module_device(model)
+            )
             chosen, rejected = _score(model, batch)
             chosen_parts.append(chosen)
             rejected_parts.append(rejected)
@@ -296,7 +299,10 @@ def run_reward_training(
     clip = config.optimization.max_grad_norm
     for _ in range(n_steps):
         indices = repro.sample_batch_indices(len(rows), batch_size)
-        batch = collate([rows[index] for index in indices])
+        batch = tensors_to_device(
+            collate([rows[index] for index in indices]),
+            module_device(model),
+        )
         model.train()
         chosen_scores, rejected_scores = _score(model, batch)
         loss = bradley_terry_loss(chosen_scores, rejected_scores)

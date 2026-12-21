@@ -44,6 +44,7 @@ from torch import nn
 from torch.optim import Optimizer
 
 from rlpost.config import TrainingConfig
+from rlpost.device import align_optimizer_state
 
 _HASH_EXCLUDED = ("checkpoint_path",)
 
@@ -307,6 +308,8 @@ def load_checkpoint(
     for name, module in models.items():
         module.load_state_dict(saved_models[name])
     optimizer.load_state_dict(payload["optimizer"])
+    # Moments are still CPU after map_location. A CUDA module needs them beside the weights.
+    align_optimizer_state(optimizer)
     restore_rng(payload["rng"])
     step = payload["step"]
     if isinstance(step, bool) or not isinstance(step, int):

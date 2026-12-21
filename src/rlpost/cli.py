@@ -32,7 +32,7 @@ app = typer.Typer(
     name="rlpost",
     help=(
         "SFT, reward-model, PPO, and DPO commands. "
-        "--tiny trains tiny_lm on CPU and does not download a model."
+        "--tiny trains tiny_lm and does not download a model."
     ),
 )
 
@@ -92,6 +92,25 @@ def _check_run_options(
         raise typer.BadParameter("--resume needs --checkpoint")
     if seed is not None and (isinstance(seed, bool) or seed < 0):
         raise typer.BadParameter("--seed must be an int >= 0")
+
+
+def _check_device(device: str) -> None:
+    """``cpu`` or ``cuda``. Availability is checked when the device is opened."""
+    if device not in ("cpu", "cuda"):
+        raise typer.BadParameter("--device must be cpu or cuda")
+
+
+def _open_device(device: str):
+    """The device named by ``--device``. ``cuda`` raises when CUDA is absent."""
+    from rlpost.device import resolve_device
+
+    return resolve_device(device)
+
+
+_DEVICE_HELP = (
+    "cpu or cuda. The model is moved here before the optimizer is built, "
+    "and each batch is copied onto it. cuda requires a CUDA build of torch."
+)
 
 
 def hf_run_config(
@@ -159,7 +178,7 @@ def train_sft(
     tiny: bool = typer.Option(
         False,
         "--tiny",
-        help="Train tiny_lm on CPU. Does not download a model.",
+        help="Train tiny_lm. Does not download a model.",
     ),
     model: Optional[str] = typer.Option(None, "--model", help=_MODEL_HELP),
     dataset: Optional[str] = typer.Option(None, "--dataset", help=_DATASET_HELP),
@@ -189,6 +208,7 @@ def train_sft(
         "--resume",
         help="Load --checkpoint before the first step.",
     ),
+    device: str = typer.Option("cpu", "--device", help=_DEVICE_HELP),
     verbose: bool = typer.Option(
         False,
         "--verbose",
@@ -208,6 +228,8 @@ def train_sft(
 
     The loss ignores prompt tokens in both modes. Pass ``--checkpoint`` to
     write a checkpoint at the end, and ``--resume`` to load that file first.
+    ``--device`` is ``cpu`` or ``cuda``. The policy is moved there before
+    AdamW is built.
 
     Example:
         python -m rlpost.cli train-sft --tiny --steps 2 --output-dir ./outputs/sft
@@ -222,6 +244,7 @@ def train_sft(
         checkpoint=checkpoint,
         resume=resume,
     )
+    _check_device(device)
 
     from torch.optim import AdamW
 
@@ -231,6 +254,7 @@ def train_sft(
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm
 
     try:
+        placed = _open_device(device)
         if tiny:
             train_config = tiny_sft_config(
                 output_dir=output_dir,
@@ -266,6 +290,7 @@ def train_sft(
             rows = preferences.train
             eval_rows = preferences.held_out
             del loaded
+        policy.to(placed)
         optimizer = AdamW(
             policy.parameters(),
             lr=train_config.optimization.learning_rate,
@@ -304,7 +329,7 @@ def train_reward(
     tiny: bool = typer.Option(
         False,
         "--tiny",
-        help="Train tiny_lm on CPU. Does not download a model.",
+        help="Train tiny_lm. Does not download a model.",
     ),
     model: Optional[str] = typer.Option(None, "--model", help=_MODEL_HELP),
     dataset: Optional[str] = typer.Option(None, "--dataset", help=_DATASET_HELP),
@@ -334,6 +359,7 @@ def train_reward(
         "--resume",
         help="Load --checkpoint before the first step.",
     ),
+    device: str = typer.Option("cpu", "--device", help=_DEVICE_HELP),
     verbose: bool = typer.Option(
         False,
         "--verbose",
@@ -353,7 +379,9 @@ def train_reward(
 
     The loss is ``-log sigmoid(r_chosen - r_rejected)``. Pass
     ``--checkpoint`` to write a checkpoint at the end, and ``--resume`` to
-    load that file first.
+    load that file first. ``--device`` is ``cpu`` or ``cuda``. The scorer
+    is moved there before AdamW is built. A loaded policy is moved before
+    ``CausalLMRewardModel`` creates the head.
 
     Example:
         python -m rlpost.cli train-reward --tiny --steps 2 --output-dir ./outputs/reward
@@ -368,6 +396,7 @@ def train_reward(
         checkpoint=checkpoint,
         resume=resume,
     )
+    _check_device(device)
 
     from torch.optim import AdamW
 
@@ -382,6 +411,7 @@ def train_reward(
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_reward_model
 
     try:
+        placed = _open_device(device)
         if tiny:
             train_config = tiny_reward_config(
                 output_dir=output_dir,
@@ -397,6 +427,7 @@ def train_reward(
             )
             rows = eval_rows = TINY_REWARD_PAIRS
             source = TINY_SOURCE
+            scorer.to(placed)
         else:
             train_config = hf_run_config(
                 config,
@@ -408,6 +439,7 @@ def train_reward(
                 checkpoint=checkpoint,
             )
             loaded, preferences, source = load_hf_run(train_config)
+            loaded.policy.to(placed)
             scorer = CausalLMRewardModel(loaded.policy, train_config.seed)
             collate = chat_pairs(
                 loaded.tokenizer,
@@ -580,7 +612,7 @@ def run_dpo(
     tiny: bool = typer.Option(
         False,
         "--tiny",
-        help="Train tiny_lm on CPU. Does not download a model.",
+        help="Train tiny_lm. Does not download a model.",
     ),
     model: Optional[str] = typer.Option(None, "--model", help=_MODEL_HELP),
     dataset: Optional[str] = typer.Option(None, "--dataset", help=_DATASET_HELP),
@@ -610,6 +642,7 @@ def run_dpo(
         "--resume",
         help="Load --checkpoint before the first step.",
     ),
+    device: str = typer.Option("cpu", "--device", help=_DEVICE_HELP),
     verbose: bool = typer.Option(
         False,
         "--verbose",
@@ -628,7 +661,8 @@ def run_dpo(
     In both modes the reference is a frozen copy of the initial policy,
     not a second initialization, so the first loss is ln 2. Pass
     ``--checkpoint`` to write a checkpoint at the end, and ``--resume`` to
-    load that file first.
+    load that file first. ``--device`` is ``cpu`` or ``cuda``. The policy
+    and the reference are moved there before ``DPOTrainer`` builds AdamW.
 
     Example:
         python -m rlpost.cli run-dpo --tiny --steps 2 --output-dir ./outputs/dpo
@@ -643,6 +677,7 @@ def run_dpo(
         checkpoint=checkpoint,
         resume=resume,
     )
+    _check_device(device)
 
     from rlpost.batching import chat_pairs, string_pairs
     from rlpost.dpo_engine import (
@@ -656,6 +691,7 @@ def run_dpo(
     from rlpost.tiny_lm import TinyCharTokenizer, tiny_causal_lm
 
     try:
+        placed = _open_device(device)
         if tiny:
             train_config = tiny_dpo_config(
                 output_dir=output_dir,
@@ -695,6 +731,8 @@ def run_dpo(
             )
             pairs = preferences.train
             del loaded
+        policy.to(placed)
+        reference.to(placed)
         trainer = DPOTrainer(
             train_config,
             policy_model=policy,

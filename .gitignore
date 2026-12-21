@@ -12,6 +12,7 @@ __pycache__/
 htmlcov/
 coverage.xml
 .venv/
+.venv-cu126/
 build/
 dist/
 
