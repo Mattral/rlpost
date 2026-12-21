@@ -49,13 +49,13 @@ The default CPU pytest run on this branch is green. Older red runs are recorded 
 
 A Pascal GPU (compute capability sm_61) needs the cu126 PyTorch wheel. PyTorch builds for CUDA 12.8 and newer dropped Pascal.
 
-The cu126 index has no `torch==2.15.0` wheel. The newest stable wheel on that index is `2.14.1`:
+The cu126 index's newest torch wheel is `2.14.1+cu126`. That index lists `2.6.0+cu126`, `2.7.0+cu126`, `2.7.1+cu126`, `2.8.0+cu126`, `2.9.0+cu126`, `2.9.1+cu126`, `2.10.0+cu126`, `2.11.0+cu126`, `2.12.0+cu126`, `2.12.1+cu126`, `2.13.0+cu126`, `2.14.0+cu126`, and `2.14.1+cu126`. It lists no 2.15 wheel:
 
 ```bash
 pip install torch==2.14.1 --index-url https://download.pytorch.org/whl/cu126
 ```
 
-The package floor stays `torch>=2.15`. That floor was checked on torch 2.15. `torch==2.14.1` is the Pascal wheel for fp32 smoke tests on a tiny model. It is not a benchmark. The default test run stays on CPU.
+The package floor stays `torch>=2.15`. That floor was checked on torch 2.15. `2.14.1+cu126` is the Pascal wheel for fp32 smoke tests on a tiny model. It is not a benchmark. The default test run stays on CPU.
 
 ## Commands
 
