@@ -11,10 +11,10 @@ The repository was formerly [Improving-LLM-Models-with-RLHF-PPO-DPO](https://git
 
 Unit-tested on CPU. No GPU benchmark yet. The S0.10 note in [ROADMAP.md](ROADMAP.md) is a smoke test, not a benchmark.
 
-Check on 2026-12-21, Python 3.12.3, torch 2.15.0+cpu, `.venv`. The 2026-12-20 clock was measured on another machine (PyPI torch `2.15.0+cu132`), so this clock is its own measurement.
+Check on 2026-12-22, Python 3.12.3, torch 2.15.0+cpu, `.venv`. The 2026-12-20 clock was measured on another machine (PyPI torch `2.15.0+cu132`), so this clock is its own measurement.
 
-- `pytest --collect-only -q` collects 316 tests. The per-file counts sum to 316.
-- `pytest -q` exits 0 and prints 316 progress marks. The shell clock around that command read 144.24s.
+- `pytest --collect-only -q` collects 326 tests. The per-file counts sum to 326.
+- `pytest -q` exits 0 and prints 326 progress marks. The shell clock around that command read 143.95s.
 - `ruff check .` and `ruff format --check .` pass under the config in `pyproject.toml`.
 - Three `@pytest.mark.slow` tests are not in that count. The default command does not collect them, and they were not run. One would download Qwen2.5-0.5B-Instruct. One would download the pinned HH-RLHF train split. One would run `run-dpo` on both.
 - Tests marked `gpu` are not in that count. The default command does not collect them.
@@ -40,7 +40,7 @@ There is no coverage number in this README. A green coverage run has not been re
 | `src/rlpost/reward_engine.py` | Bradley-Terry reward model, and `CausalLMRewardModel` for a loaded policy. `train-reward` calls `run_reward_training`. |
 | `src/rlpost/batching.py` | Collators. The string ones serve `--tiny`. The chat-template ones serve `--model`. |
 | `src/rlpost/provenance.py` | The git SHA and dirty flag, library versions, device, dtype, model, and dataset that `run.json` records. |
-| `src/rlpost/dataset.py` | HH-RLHF preference loader. Indexes are shuffled, then parsed until the slice and the held-out set are full. Unparsed rows, mismatched prefixes, empty completions, identical completions, and over-length rows are dropped. `train-sft`, `train-reward`, and `run-dpo` call it with `--dataset`. |
+| `src/rlpost/dataset.py` | HH-RLHF preference loader. Indexes are shuffled, then parsed until the train slice, the held-out set, and the dev split are full, in that order. Unparsed rows, mismatched prefixes, empty completions, identical completions, and over-length rows are dropped. `train-sft`, `train-reward`, and `run-dpo` call it with `--dataset`. |
 | `src/rlpost/device.py` | Places a batch on the module device. A CPU tensor going to CUDA is pinned, then copied. |
 | `src/rlpost/cli.py` | Four Typer commands. `train-sft`, `train-reward`, and `run-dpo` take `--device` (default `cpu`) plus either `--tiny` or `--model`, `--dataset`, and `--config`. `run-ppo` stays `--tiny` and has no `--device`. See below. |
 | `train.py` | Exits with status 2. It does not call `PPOTrainer`. |

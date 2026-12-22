@@ -223,6 +223,7 @@ class TestDatasetConfig:
         assert config.dataset_revision == HH_RLHF_REVISION
         assert config.dataset_split == "train"
         assert config.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dev_size == 0
         assert config.held_out_size == HH_RLHF_HELD_OUT_SIZE
         assert config.batch_size == 32
         assert config.max_seq_length == 512
@@ -241,6 +242,13 @@ class TestDatasetConfig:
             DatasetConfig(held_out_size=0)
         with pytest.raises(ValueError):
             DatasetConfig(held_out_size=-1)
+
+    def test_dev_size_defaults_to_zero_and_rejects_a_negative(self) -> None:
+        """The dev split is optional. Zero keeps the train-then-held-out draw."""
+        assert DatasetConfig().dev_size == 0
+        assert DatasetConfig(dev_size=4).dev_size == 4
+        with pytest.raises(ValueError):
+            DatasetConfig(dev_size=-1)
 
     def test_batch_size_validation(self) -> None:
         """Verify batch size must be positive."""
@@ -295,6 +303,7 @@ class TestTrainingConfig:
         assert config.dataset.dataset_name == HH_RLHF_DATASET
         assert config.dataset.dataset_revision == HH_RLHF_REVISION
         assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.dev_size == 0
         assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
         assert config.dataset.max_seq_length == 256
         assert config.dataset.preprocessing_num_workers == 0
@@ -310,6 +319,7 @@ class TestTrainingConfig:
         assert config.dataset.dataset_name == HH_RLHF_DATASET
         assert config.dataset.dataset_revision == HH_RLHF_REVISION
         assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.dev_size == 0
         assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
         assert config.dataset.batch_size == 32
         assert config.dataset.max_seq_length == 512
@@ -394,6 +404,7 @@ class TestConfigYAMLLoading:
         assert config.dataset.dataset_revision == HH_RLHF_REVISION
         assert config.dataset.dataset_split == "train"
         assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.dev_size == 0
         assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
         assert config.dataset.max_seq_length == 256
         assert config.dataset.preprocessing_num_workers == 0
@@ -414,6 +425,7 @@ class TestConfigYAMLLoading:
         assert config.dataset.dataset_revision == HH_RLHF_REVISION
         assert config.dataset.dataset_split == "train"
         assert config.dataset.slice_size == HH_RLHF_SLICE_SIZE
+        assert config.dataset.dev_size == 0
         assert config.dataset.held_out_size == HH_RLHF_HELD_OUT_SIZE
         assert config.dataset.batch_size == 32
         assert config.dataset.max_seq_length == 512

@@ -11,6 +11,11 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          # quote_violations allows a carried-over number that the same
+          # file already contains on main. The default depth-1 checkout
+          # has no origin/main, so that allowance does not apply.
+          fetch-depth: 0
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5

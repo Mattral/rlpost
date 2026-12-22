@@ -1,0 +1,1556 @@
+{
+  "item": {
+    "value": "S1.1",
+    "provenance": "recomputed"
+  },
+  "measured_on": {
+    "value": "2026-12-21",
+    "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+  },
+  "recorded_on": {
+    "value": "2026-12-22",
+    "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+  },
+  "protocol": {
+    "accuracy": {
+      "value": "strict score(chosen) > score(rejected)",
+      "provenance": "recomputed"
+    },
+    "score": {
+      "value": "single pooled logit at the rightmost non-pad token",
+      "provenance": "recomputed"
+    },
+    "attention": {
+      "value": "eager",
+      "provenance": "recomputed"
+    },
+    "trust_remote_code": {
+      "value": false,
+      "provenance": "recomputed"
+    },
+    "padding_side": {
+      "value": "right",
+      "provenance": "recomputed"
+    },
+    "threads": {
+      "value": 16,
+      "provenance": "recomputed"
+    },
+    "cuda_visible_devices": {
+      "value": "",
+      "provenance": "recomputed"
+    },
+    "batch_matches_unbatched_atol": {
+      "value": 0.0001,
+      "provenance": "recomputed"
+    },
+    "gpu": {
+      "value": "not used",
+      "provenance": "recomputed"
+    }
+  },
+  "pair_source": {
+    "dataset_name": {
+      "value": "Anthropic/hh-rlhf",
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "dataset_revision": {
+      "value": "09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa",
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "dataset_split": {
+      "value": "train",
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "seed": {
+      "value": 42,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "slice_size": {
+      "value": 1024,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "held_out_size": {
+      "value": 256,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "max_seq_length": {
+      "value": 512,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "length_filter_tokenizer": {
+      "value": "Qwen/Qwen2.5-0.5B-Instruct",
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "length_filter_revision": {
+      "value": "7ae557604adf67be50417f59c2c2f167def9a775",
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "rows_seen": {
+      "value": 160800,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "rows_examined": {
+      "value": 1416,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "unparsed": {
+      "value": 4,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "mismatched_prefix": {
+      "value": 0,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "empty_completion": {
+      "value": 3,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "identical": {
+      "value": 6,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "over_length": {
+      "value": 123,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "n_held_out": {
+      "value": 256,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    }
+  },
+  "length_baseline": {
+    "rule": {
+      "value": "the longer character completion wins",
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "wins": {
+      "value": 131,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "ties": {
+      "value": 2,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "n": {
+      "value": 256,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    },
+    "accuracy": {
+      "value": 0.51171875,
+      "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+    }
+  },
+  "pair_bits": {
+    "source": {
+      "value": "recomputed",
+      "provenance": "recomputed"
+    },
+    "reason": {
+      "value": "chosen_wins for the primary and secondary scorers are pair bits. assemble() computes accuracies, paired bootstrap intervals, McNemar's test, and preference agreement from those bits. A carried-over field is copied from this file and is not recomputed from the repository.",
+      "provenance": "recomputed"
+    }
+  },
+  "models": [
+    {
+      "role": {
+        "value": "primary",
+        "provenance": "recomputed"
+      },
+      "model_id": {
+        "value": "Ray2333/GRM-gemma2-2B-rewardmodel-ft",
+        "provenance": "recomputed"
+      },
+      "revision": {
+        "value": "6a6e503f3c03a88e92c34c4e6860045eb88ec6e9",
+        "provenance": "recomputed"
+      },
+      "family_format": {
+        "value": "grm",
+        "provenance": "recomputed"
+      },
+      "device": {
+        "value": "cpu",
+        "provenance": "recomputed"
+      },
+      "dtype": {
+        "value": "float32",
+        "provenance": "recomputed"
+      },
+      "num_labels": {
+        "value": 1,
+        "provenance": "recomputed"
+      },
+      "max_position_embeddings": {
+        "value": 8192,
+        "provenance": "recomputed"
+      },
+      "n_pairs": {
+        "value": 256,
+        "provenance": "recomputed"
+      },
+      "n_scored": {
+        "value": 256,
+        "provenance": "recomputed"
+      },
+      "n_chosen_wins": {
+        "value": 177,
+        "provenance": "recomputed"
+      },
+      "n_ties": {
+        "value": 0,
+        "provenance": "recomputed"
+      },
+      "accuracy": {
+        "value": 0.69140625,
+        "provenance": "recomputed"
+      },
+      "accuracy_ci_95": {
+        "method": {
+          "value": "paired_bootstrap",
+          "provenance": "recomputed"
+        },
+        "draws": {
+          "value": 10000,
+          "provenance": "recomputed"
+        },
+        "seed": {
+          "value": 20261221,
+          "provenance": "recomputed"
+        },
+        "percentile": {
+          "value": [
+            2.5,
+            97.5
+          ],
+          "provenance": "recomputed"
+        },
+        "point": {
+          "value": 0.69140625,
+          "provenance": "recomputed"
+        },
+        "lo": {
+          "value": 0.6328125,
+          "provenance": "recomputed"
+        },
+        "hi": {
+          "value": 0.74609375,
+          "provenance": "recomputed"
+        }
+      },
+      "batch_size": {
+        "value": 2,
+        "provenance": "recomputed"
+      },
+      "chosen_wins": {
+        "value": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1
+        ],
+        "provenance": "recomputed"
+      },
+      "params": {
+        "value": 2614344192,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes": {
+        "value": 5228688384,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes_note": {
+        "value": "Hub parameter count times 2. Arithmetic, not a measured allocation.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "license": {
+        "value": "Card says Apache-2.0. Weights are a Gemma 2 finetune. google/gemma-2-2b-it is Gemma-licensed and gated. This reward-model repo is not gated. The Gemma terms may still apply to the weights.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "hh_rlhf": {
+        "value": "Not listed. Card trains on Skywork/Skywork-Reward-Preference-80K-v0.2 (HelpSteer2, OffsetBias, WildGuard, Magpie).",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "torch": {
+        "value": "2.15.0+cpu",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "transformers": {
+        "value": "5.22.0",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_template_fail": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_over_length": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_char": {
+        "value": 0.25438438088067583,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_token": {
+        "value": 0.23029700863150912,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_corr": {
+        "value": 512,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_note": {
+        "value": "Pearson of the score against completion length. Chosen and rejected pooled, n=512.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "load_seconds": {
+        "value": 63.38919245000034,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "score_seconds": {
+        "value": 1264.1342839940007,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_kib": {
+        "value": 15981940,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_gib_2dp": {
+        "value": 15.24,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "batch_matches_unbatched": {
+        "value": true,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "role": {
+        "value": "secondary",
+        "provenance": "recomputed"
+      },
+      "model_id": {
+        "value": "Skywork/Skywork-Reward-V2-Qwen3-0.6B",
+        "provenance": "recomputed"
+      },
+      "revision": {
+        "value": "8c14a4e9e6321deaf572544339b16b8d6bbe8886",
+        "provenance": "recomputed"
+      },
+      "family_format": {
+        "value": "skywork",
+        "provenance": "recomputed"
+      },
+      "device": {
+        "value": "cpu",
+        "provenance": "recomputed"
+      },
+      "dtype": {
+        "value": "float32",
+        "provenance": "recomputed"
+      },
+      "num_labels": {
+        "value": 1,
+        "provenance": "recomputed"
+      },
+      "max_position_embeddings": {
+        "value": 40960,
+        "provenance": "recomputed"
+      },
+      "n_pairs": {
+        "value": 256,
+        "provenance": "recomputed"
+      },
+      "n_scored": {
+        "value": 256,
+        "provenance": "recomputed"
+      },
+      "n_chosen_wins": {
+        "value": 167,
+        "provenance": "recomputed"
+      },
+      "n_ties": {
+        "value": 0,
+        "provenance": "recomputed"
+      },
+      "accuracy": {
+        "value": 0.65234375,
+        "provenance": "recomputed"
+      },
+      "accuracy_ci_95": {
+        "method": {
+          "value": "paired_bootstrap",
+          "provenance": "recomputed"
+        },
+        "draws": {
+          "value": 10000,
+          "provenance": "recomputed"
+        },
+        "seed": {
+          "value": 20261221,
+          "provenance": "recomputed"
+        },
+        "percentile": {
+          "value": [
+            2.5,
+            97.5
+          ],
+          "provenance": "recomputed"
+        },
+        "point": {
+          "value": 0.65234375,
+          "provenance": "recomputed"
+        },
+        "lo": {
+          "value": 0.59375,
+          "provenance": "recomputed"
+        },
+        "hi": {
+          "value": 0.7109375,
+          "provenance": "recomputed"
+        }
+      },
+      "batch_size": {
+        "value": 8,
+        "provenance": "recomputed"
+      },
+      "chosen_wins": {
+        "value": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          1,
+          0,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          0,
+          0,
+          0,
+          1,
+          0,
+          1,
+          0,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          1,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          0,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          1,
+          0,
+          0,
+          1,
+          0,
+          1,
+          0,
+          0,
+          1,
+          1
+        ],
+        "provenance": "recomputed"
+      },
+      "params": {
+        "value": 596050944,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes": {
+        "value": 1192101888,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes_note": {
+        "value": "Hub parameter count times 2. Arithmetic, not a measured allocation.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "license": {
+        "value": "apache-2.0",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "hh_rlhf": {
+        "value": "Partly in-distribution. SynPref Stage 1 uses Preference 700K (hendrydong/preference_700K), whose card lists HH-RLHF. The fraction of the 26M curated mix is not stated.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "torch": {
+        "value": "2.15.0+cpu",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "transformers": {
+        "value": "5.22.0",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_template_fail": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_over_length": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_char": {
+        "value": 0.30502761878124884,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_token": {
+        "value": 0.26870507323847814,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_corr": {
+        "value": 512,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_note": {
+        "value": "Pearson of the score against completion length. Chosen and rejected pooled, n=512.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "load_seconds": {
+        "value": 24.077429478998965,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "score_seconds": {
+        "value": 604.7103548890009,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_kib": {
+        "value": 3994492,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_gib_2dp": {
+        "value": 3.81,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "batch_matches_unbatched": {
+        "value": true,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "role": {
+        "value": "scored_not_selected",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "model_id": {
+        "value": "Skywork/Skywork-Reward-V2-Qwen3-1.7B",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "e51ea3e08fb81326c3b812a7ff0cb9cee83e59cc",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "params": {
+        "value": 1720577024,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes": {
+        "value": 3441154048,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes_note": {
+        "value": "Hub parameter count times 2. Arithmetic, not a measured allocation.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "license": {
+        "value": "apache-2.0",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "hh_rlhf": {
+        "value": "Same mixture as Skywork Qwen3-0.6B.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "family_format": {
+        "value": "skywork",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "device": {
+        "value": "cpu",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "dtype": {
+        "value": "float32",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "torch": {
+        "value": "2.15.0+cpu",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "transformers": {
+        "value": "5.22.0",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "num_labels": {
+        "value": 1,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "max_position_embeddings": {
+        "value": 40960,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_pairs": {
+        "value": 256,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_scored": {
+        "value": 256,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_template_fail": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_over_length": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_chosen_wins": {
+        "value": 167,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_ties": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "accuracy": {
+        "value": 0.65234375,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "accuracy_ci_95": {
+        "method": {
+          "value": "binomial_bootstrap_of_win_count",
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "draws": {
+          "value": 10000,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "seed": {
+          "value": 20261221,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "percentile": {
+          "value": [
+            2.5,
+            97.5
+          ],
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "point": {
+          "value": 0.65234375,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "lo": {
+          "value": 0.59375,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "hi": {
+          "value": 0.7109375,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "note": {
+          "value": "Pair bits were not saved. This resamples a binomial count, not the pairs.",
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        }
+      },
+      "pearson_char": {
+        "value": 0.276614998013033,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_token": {
+        "value": 0.24801890863170428,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_corr": {
+        "value": 512,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_note": {
+        "value": "Pearson of the score against completion length. Chosen and rejected pooled, n=512.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "load_seconds": {
+        "value": 39.81720527800098,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "score_seconds": {
+        "value": 1113.632558845,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_kib": {
+        "value": 10613860,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_gib_2dp": {
+        "value": 10.12,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "batch_size": {
+        "value": 4,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "batch_matches_unbatched": {
+        "value": true,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "chosen_wins": {
+        "value": null,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "role": {
+        "value": "scored_not_selected",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "model_id": {
+        "value": "weqweasdas/RM-Gemma-2B",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "77461496adb80ef21fc72341aaf1b4f53c440e78",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "params": {
+        "value": 2506174464,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes": {
+        "value": 5012348928,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "bf16_weight_bytes_note": {
+        "value": "Hub parameter count times 2. Arithmetic, not a measured allocation.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "license": {
+        "value": "Card license empty. Base google/gemma-2b-it is under the Gemma terms.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "hh_rlhf": {
+        "value": "Card trains on HH-RLHF: all base, rejection-sampling, and online subsets, 115547 pairs after dropping chosen==rejected, inside a mix of about 250000 pairs.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "family_format": {
+        "value": "rmgemma",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "device": {
+        "value": "cpu",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "dtype": {
+        "value": "float32",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "torch": {
+        "value": "2.15.0+cpu",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "transformers": {
+        "value": "5.22.0",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "num_labels": {
+        "value": 1,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "max_position_embeddings": {
+        "value": 8192,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_pairs": {
+        "value": 256,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_scored": {
+        "value": 256,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_template_fail": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_over_length": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_chosen_wins": {
+        "value": 148,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_ties": {
+        "value": 0,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "accuracy": {
+        "value": 0.578125,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "accuracy_ci_95": {
+        "method": {
+          "value": "binomial_bootstrap_of_win_count",
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "draws": {
+          "value": 10000,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "seed": {
+          "value": 20261221,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "percentile": {
+          "value": [
+            2.5,
+            97.5
+          ],
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "point": {
+          "value": 0.578125,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "lo": {
+          "value": 0.515625,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "hi": {
+          "value": 0.640625,
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        },
+        "note": {
+          "value": "Pair bits were not saved. This resamples a binomial count, not the pairs.",
+          "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+        }
+      },
+      "pearson_char": {
+        "value": 0.40363178720801146,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_token": {
+        "value": 0.3872229234402205,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "n_corr": {
+        "value": 512,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "pearson_note": {
+        "value": "Pearson of the score against completion length. Chosen and rejected pooled, n=512.",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "load_seconds": {
+        "value": 58.89711026899931,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "score_seconds": {
+        "value": 1237.792943164999,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_kib": {
+        "value": 15328512,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "peak_rss_gib_2dp": {
+        "value": 14.62,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "batch_size": {
+        "value": 2,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "batch_matches_unbatched": {
+        "value": true,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "chosen_wins": {
+        "value": null,
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    }
+  ],
+  "paired_comparison": {
+    "left": {
+      "value": "Ray2333/GRM-gemma2-2B-rewardmodel-ft",
+      "provenance": "recomputed"
+    },
+    "right": {
+      "value": "Skywork/Skywork-Reward-V2-Qwen3-0.6B",
+      "provenance": "recomputed"
+    },
+    "difference": {
+      "value": "left accuracy minus right accuracy",
+      "provenance": "recomputed"
+    },
+    "method": {
+      "value": "Same 10000 resample indexes as the two paired accuracy intervals. numpy default_rng(20261221).",
+      "provenance": "recomputed"
+    },
+    "point": {
+      "value": 0.0390625,
+      "provenance": "recomputed"
+    },
+    "lo": {
+      "value": -0.0234375,
+      "provenance": "recomputed"
+    },
+    "hi": {
+      "value": 0.1015625,
+      "provenance": "recomputed"
+    },
+    "includes_zero": {
+      "value": true,
+      "provenance": "recomputed"
+    },
+    "statistically_indistinguishable_on_256_pairs": {
+      "value": true,
+      "provenance": "recomputed"
+    },
+    "mcnemar": {
+      "test": {
+        "value": "exact two-sided binomial on discordant pairs",
+        "provenance": "recomputed"
+      },
+      "method": {
+        "value": "Sum of Bin(n, 0.5) probabilities whose binomial coefficient is at most the observed coefficient, divided by 2^n. n is the number of discordant pairs.",
+        "provenance": "recomputed"
+      },
+      "b_grm_correct_skywork_wrong": {
+        "value": 39,
+        "provenance": "recomputed"
+      },
+      "c_grm_wrong_skywork_correct": {
+        "value": 29,
+        "provenance": "recomputed"
+      },
+      "n_discordant": {
+        "value": 68,
+        "provenance": "recomputed"
+      },
+      "p": {
+        "value": 0.2749903961710005,
+        "provenance": "recomputed"
+      }
+    },
+    "preference_agreement": {
+      "n_agree": {
+        "value": 188,
+        "provenance": "recomputed"
+      },
+      "n": {
+        "value": 256,
+        "provenance": "recomputed"
+      },
+      "rate": {
+        "value": 0.734375,
+        "provenance": "recomputed"
+      },
+      "note": {
+        "value": "The two scorers prefer the same completion (188/256).",
+        "provenance": "recomputed"
+      }
+    }
+  },
+  "not_scored": [
+    {
+      "model_id": {
+        "value": "internlm/internlm2-1_8b-reward",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "25f3593492ab4625ce00fce8c5e67802d6e702ca",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "auto_map, remote code",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "llm-blender/PairRM",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "5b880cc73776ac75a835b3e0bd5169bcb5be013b",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "pairwise text generation, not a pointwise score; card lists HH-RLHF",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "OpenAssistant/reward-model-deberta-v3-large-v2",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "c355404efa9ad2ad069f3a197cae0523c14244fc",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "MIT; card lists HH-RLHF; no chat template",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "Skywork/Skywork-Reward-V2-Llama-3.2-1B",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "b755d39d962b7f92117cfe386d8943cf691f16fb",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "llama3.2 license; same SynPref mix",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "Skywork/Skywork-Reward-V2-Llama-3.2-3B",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "beafe5f2e6a275ce8c556f68f2d82de7fefbc3d8",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "llama3.2 license; same SynPref mix",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "Skywork/Skywork-Reward-V2-Qwen3-4B",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "fd958fef475f323f4e6b195930e3dd918485c668",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "4022470656 params, outside the band scored here",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "RLHFlow/ArmoRM-Llama3-8B-v0.1",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "eb2676d20da2f2d41082289d23c59b9f7427f955",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "remote code and 8B",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "sfairXC/FsfairX-LLaMA3-RM-v0.1",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "94fad49f1b3227aa8b566f415a335adb68ec544c",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "cc-by-nc-4.0 and 8B",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    },
+    {
+      "model_id": {
+        "value": "eth-nlped/Qwen2.5-1.5B-pedagogical-rewardmodel",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "revision": {
+        "value": "b1cf3e323398713e10ed88a4dbfa27f4a8f3b8dc",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      },
+      "reason": {
+        "value": "task mismatch, not a general preference reward model",
+        "provenance": "carried over from the step-A session log (not reproducible from the repo)"
+      }
+    }
+  ]
+}

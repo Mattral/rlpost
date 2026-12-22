@@ -292,15 +292,19 @@ class DatasetConfig(BaseConfig):
     """Dataset and data loading configuration.
 
     ``load_preferences`` reads ``dataset_name``, ``dataset_revision``,
-    ``dataset_split``, ``slice_size``, ``held_out_size``, and
-    ``max_seq_length``. ``load_hub_split`` reads
+    ``dataset_split``, ``slice_size``, ``dev_size``, ``held_out_size``,
+    and ``max_seq_length``. ``load_hub_split`` reads
     ``preprocessing_num_workers``. The shuffle seed is
     ``TrainingConfig.seed``. ``batch_size`` is read by the trainers.
     ``dataset_revision`` is a 40-character commit SHA. The loader rejects
-    any other string, including ``main``. ``slice_size`` and
-    ``held_out_size`` are the seeded train slice and the disjoint held-out
-    set. ``max_seq_length`` is the templated length above which a row is
-    dropped. It is not a truncation length.
+    any other string, including ``main``. ``slice_size``, ``dev_size``,
+    and ``held_out_size`` are the seeded train slice, the dev split, and
+    the disjoint held-out set. Kept rows are train, then held-out, then
+    dev. ``dev_size`` defaults to 0, which leaves the dev split empty and
+    keeps the held-out set immediately after the train slice. A non-zero
+    ``dev_size`` does not move the train slice or the held-out set.
+    ``max_seq_length`` is the templated length above which a
+    row is dropped. It is not a truncation length.
     ``preprocessing_num_workers`` is ``num_proc`` on the Hub load. ``0``
     leaves that argument unset.
 
@@ -310,6 +314,8 @@ class DatasetConfig(BaseConfig):
         dataset_split: Which Hub split to load. The held-out set is drawn
             from this split. It is not a second Hub split.
         slice_size: How many kept rows go in the train slice.
+        dev_size: How many kept rows go in the dev split, after the train
+            slice and the held-out set. 0 leaves that split empty.
         held_out_size: How many other kept rows go in the held-out set.
         batch_size: Batch size for training.
         max_seq_length: Drop a row whose templated prompt or completion
@@ -345,12 +351,21 @@ class DatasetConfig(BaseConfig):
             "prefixes and over-length rows are dropped."
         ),
     )
+    dev_size: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Kept rows in the seeded dev split. Placed after the train "
+            "slice and the held-out set. 0 leaves the split empty, so "
+            "the held-out set stays the next kept rows after train."
+        ),
+    )
     held_out_size: int = Field(
         default=HH_RLHF_HELD_OUT_SIZE,
         ge=1,
         description=(
             "Kept rows in the seeded held-out set. Disjoint from the train "
-            "slice. Drawn from the same Hub split."
+            "slice and the dev split. Drawn from the same Hub split."
         ),
     )
     batch_size: int = Field(
@@ -522,6 +537,7 @@ class TrainingConfig(BaseConfig):
                 dataset_revision=HH_RLHF_REVISION,
                 dataset_split="train",
                 slice_size=HH_RLHF_SLICE_SIZE,
+                dev_size=0,
                 held_out_size=HH_RLHF_HELD_OUT_SIZE,
                 batch_size=8,
                 max_seq_length=256,
@@ -581,6 +597,7 @@ class TrainingConfig(BaseConfig):
                 dataset_revision=HH_RLHF_REVISION,
                 dataset_split="train",
                 slice_size=HH_RLHF_SLICE_SIZE,
+                dev_size=0,
                 held_out_size=HH_RLHF_HELD_OUT_SIZE,
                 batch_size=32,
                 max_seq_length=512,

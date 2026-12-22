@@ -11,6 +11,7 @@ Which test reads which config field:
 - ``dataset_revision``: ``test_unpinned_revision_does_not_download``
 - ``dataset_split``: ``test_dataset_split_selects_the_official_files``
 - ``slice_size``: ``test_slice_size_is_the_train_length``
+- ``dev_size``: ``test_dev_is_last_and_held_out_does_not_move`` and ``test_held_out_matches_for_dev_size_zero_and_one_thousand``
 - ``held_out_size``: ``test_held_out_size_is_the_held_out_length``
 - ``seed``: ``test_seed_changes_the_draw_and_leaves_global_rngs``
 - ``max_seq_length``: ``test_over_length_rows_are_dropped_without_truncation``
@@ -42,6 +43,7 @@ from rlpost.config import (
 from rlpost.dataset import (
     HH_RLHF_SPLIT_FILES,
     LoadedPreferences,
+    dataset_run_record,
     load_hub_split,
     load_preferences,
     parse_hh_transcript,
@@ -74,9 +76,12 @@ _RUN_KEYS = {
     "dataset_name",
     "dataset_revision",
     "dataset_split",
+    "dev_rows",
+    "dev_size",
     "empty_completion",
     "held_out_rows",
     "held_out_size",
+    "kept_rows",
     "identical",
     "max_seq_length",
     "mismatched_prefix",
@@ -130,6 +135,7 @@ def _config(
     dataset_revision: str = HH_RLHF_REVISION,
     dataset_split: str = "train",
     slice_size: int = 1,
+    dev_size: int = 0,
     held_out_size: int = 1,
     max_seq_length: int = 64,
     preprocessing_num_workers: int = 0,
@@ -144,6 +150,7 @@ def _config(
             dataset_revision=dataset_revision,
             dataset_split=dataset_split,
             slice_size=slice_size,
+            dev_size=dev_size,
             held_out_size=held_out_size,
             batch_size=2,
             max_seq_length=max_seq_length,
@@ -549,6 +556,91 @@ def test_slice_size_is_the_train_length() -> None:
     assert smaller.rows_examined == 4
 
 
+def test_dev_is_last_and_held_out_does_not_move() -> None:
+    """Dev is the kept rows after train and held-out.
+
+    Seed 0 of eight short rows keeps p4, p1, p5, p2, p0, p3, p7.
+    ``dev_size`` 0 pins train to p4, p1, p5 and held-out to p2, p0.
+    A dev block of 2 takes p3, p7 and leaves that train and held-out
+    in place.
+    """
+    tokenizer = _tokenizer()
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    baseline = _load(rows, tokenizer, slice_size=3, held_out_size=2, seed=0)
+    assert baseline.dev_size == 0
+    assert baseline.dev == ()
+    assert [row.prompt[0][1] for row in baseline.train] == ["p4", "p1", "p5"]
+    assert [row.prompt[0][1] for row in baseline.held_out] == ["p2", "p0"]
+    assert baseline.rows_examined == 5
+
+    loaded = _load(rows, tokenizer, slice_size=3, dev_size=2, held_out_size=2, seed=0)
+    again = _load(rows, tokenizer, slice_size=3, dev_size=2, held_out_size=2, seed=0)
+    assert loaded.dev_size == 2
+    assert loaded.train == baseline.train
+    assert loaded.held_out == baseline.held_out
+    assert [row.prompt[0][1] for row in loaded.dev] == ["p3", "p7"]
+    assert again.train == loaded.train
+    assert again.dev == loaded.dev
+    assert again.held_out == loaded.held_out
+    train = {row.prompt[0][1] for row in loaded.train}
+    dev = {row.prompt[0][1] for row in loaded.dev}
+    held = {row.prompt[0][1] for row in loaded.held_out}
+    assert train.isdisjoint(dev)
+    assert train.isdisjoint(held)
+    assert dev.isdisjoint(held)
+    assert len(train | dev | held) == 7
+    assert held == {"p2", "p0"}
+    assert loaded.rows_examined == 7
+    assert loaded.rows_seen == 8
+    record = dataset_run_record(loaded)
+    assert record["dev_rows"] == 2
+    assert record["kept_rows"] == 7
+    assert (
+        record["kept_rows"] == record["train_rows"] + record["dev_rows"] + record["held_out_rows"]
+    )
+    assert [item.messages for item in loaded.prompts("dev")] == [row.prompt for row in loaded.dev]
+
+    with pytest.raises(ValueError, match="dev_size") as caught:
+        _load(rows, tokenizer, slice_size=3, dev_size=4, held_out_size=2, seed=0)
+    message = str(caught.value)
+    assert "dev_size 4" in message
+    assert "slice_size 3" in message
+    assert "held_out_size 2" in message
+    assert "is 9" in message
+
+
+def test_held_out_matches_for_dev_size_zero_and_one_thousand() -> None:
+    """Held-out rows do not depend on ``dev_size``.
+
+    ``dev_size`` 0 on the eight-row seed-0 fixture keeps train p4, p1,
+    p5 and held-out p2, p0. On a pool large enough for a dev split of
+    1000, that split and ``dev_size`` 0 share the train rows and the
+    held-out rows. Dev is disjoint from both.
+    """
+    tokenizer = _tokenizer()
+    pinned = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    existing = _load(pinned, tokenizer, slice_size=3, dev_size=0, held_out_size=2, seed=0)
+    assert [row.prompt[0][1] for row in existing.train] == ["p4", "p1", "p5"]
+    assert [row.prompt[0][1] for row in existing.held_out] == ["p2", "p0"]
+    assert existing.dev == ()
+
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(1005)]
+    empty_dev = _load(rows, tokenizer, slice_size=3, dev_size=0, held_out_size=2, seed=0)
+    with_dev = _load(rows, tokenizer, slice_size=3, dev_size=1000, held_out_size=2, seed=0)
+    assert with_dev.train == empty_dev.train
+    assert with_dev.held_out == empty_dev.held_out
+    assert len(with_dev.dev) == 1000
+    assert empty_dev.dev == ()
+    train = {row.prompt[0][1] for row in with_dev.train}
+    held = {row.prompt[0][1] for row in with_dev.held_out}
+    dev = {row.prompt[0][1] for row in with_dev.dev}
+    assert train.isdisjoint(held)
+    assert train.isdisjoint(dev)
+    assert held.isdisjoint(dev)
+    assert empty_dev.rows_examined == 5
+    assert with_dev.rows_examined == 1005
+
+
 def test_held_out_size_is_the_held_out_length() -> None:
     """``held_out_size`` is the next draw after the train slice, and the sets are disjoint."""
     tokenizer = _tokenizer()
@@ -598,13 +690,14 @@ def test_seed_changes_the_draw_and_leaves_global_rngs() -> None:
 
 
 def test_not_enough_kept_rows_names_the_sizes() -> None:
-    """A full walk that still cannot fill both sets names every counter."""
+    """A full walk that still cannot fill the requested sizes names every counter."""
     tokenizer = _tokenizer()
     rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
     with pytest.raises(ValueError, match="slice_size") as caught:
         _load(rows, tokenizer, slice_size=7, held_out_size=2, seed=0)
     message = str(caught.value)
     assert "slice_size 7" in message
+    assert "dev_size 0" in message
     assert "held_out_size 2" in message
     assert "is 9" in message
     assert "8 rows were kept" in message
@@ -796,6 +889,7 @@ def test_run_json_records_the_drop_counts(tmp_path: Path) -> None:
     assert payload["dataset_revision"] == HH_RLHF_REVISION
     assert payload["dataset_split"] == "train"
     assert payload["slice_size"] == 1
+    assert payload["dev_size"] == 0
     assert payload["held_out_size"] == 1
     assert payload["seed"] == 0
     assert payload["max_seq_length"] == 64
@@ -809,7 +903,9 @@ def test_run_json_records_the_drop_counts(tmp_path: Path) -> None:
     assert payload["identical"] == 0
     assert payload["over_length"] == 0
     assert payload["train_rows"] == 1
+    assert payload["dev_rows"] == 0
     assert payload["held_out_rows"] == 1
+    assert payload["kept_rows"] == 2
     assert text.endswith("\n")
     assert json.dumps(payload, indent=2, sort_keys=True) + "\n" == text
     assert [item.name for item in path.parent.iterdir()] == ["run.json"]

@@ -5,10 +5,14 @@ dataset API ``sha``, looked up 2026-12-10). Each cell is one transcript
 shaped ``\\n\\nHuman: ... \\n\\nAssistant: ...``. This module parses those
 strings. It does not use a conversational copy from the Hub.
 
-The train slice and the held-out set are two disjoint draws from the one
-Hub split named by ``dataset_split``. The held-out set is not the
-published ``test`` split. Passing ``dataset_split="test"`` loads that
-split and then draws both sets from it.
+The train slice, the held-out set, and the dev split are three disjoint
+draws from the one Hub split named by ``dataset_split``. The held-out
+set is not the published ``test`` split. Passing ``dataset_split="test"``
+loads that split and then draws all three from it. Kept rows are taken
+in that order: train, then held-out, then dev. ``dev_size`` defaults
+to 0. With that default the dev split is empty and the held-out set is
+the next kept rows after the train slice. A non-zero ``dev_size`` is
+carved after the held-out set and does not move those rows.
 
 ``harmless-base``, ``helpful-base``, ``helpful-online``, and
 ``helpful-rejection-sampled`` are the preference files. ``red-team-attempts``
@@ -21,7 +25,8 @@ same text after ``str.strip``, or when the chat template makes the
 prompt or either completion longer than ``max_seq_length``. A row is only one of those
 counts. Drop counts cover the examined rows only. ``load_preferences``
 shuffles every index with ``random.Random(seed)`` and then parses in
-that order until the train slice and the held-out set are both full.
+that order until the train slice, the held-out set, and the dev split
+are full.
 Rows after that point are not parsed and are not tokenized. Dropped
 rows are not truncated: ``collate_chat_completions`` still slices to
 ``max_length``, and that slice can drop the turn token.
@@ -122,18 +127,20 @@ class PreferenceRow:
 
 @dataclass(frozen=True)
 class LoadedPreferences:
-    """The train slice, the held-out set, and the drop counts.
+    """The train slice, the dev split, the held-out set, and the drop counts.
 
-    Both sets are carved from ``dataset_split``. They are disjoint.
+    All three are carved from ``dataset_split``. They are disjoint.
     ``prompts`` is the same rows with the completions removed.
     ``rows_seen`` is the length of the frame. ``rows_examined`` is how
     many rows were parsed. Drop counts cover the examined rows only.
+    ``dev_size`` 0 leaves ``dev`` empty.
     """
 
     dataset_name: str
     dataset_revision: str
     dataset_split: str
     slice_size: int
+    dev_size: int
     held_out_size: int
     seed: int
     max_seq_length: int
@@ -145,20 +152,23 @@ class LoadedPreferences:
     identical: int
     over_length: int
     train: tuple[PreferenceRow, ...]
+    dev: tuple[PreferenceRow, ...]
     held_out: tuple[PreferenceRow, ...]
 
     def prompts(self, split: str = "train") -> tuple[PromptRow, ...]:
-        """Prompt messages for ``train`` or ``held_out``, in that set's order.
+        """Prompt messages for ``train``, ``dev``, or ``held_out``, in order.
 
-        PPO reads the train view. ``held_out`` is the seeded carve-out, not
-        the Hub ``test`` split.
+        PPO reads the train view. ``dev`` and ``held_out`` are the seeded
+        carve-outs, not the Hub ``test`` split.
         """
         if split == "train":
             rows = self.train
+        elif split == "dev":
+            rows = self.dev
         elif split == "held_out":
             rows = self.held_out
         else:
-            raise ValueError(f"split must be 'train' or 'held_out', got {split!r}")
+            raise ValueError(f"split must be 'train', 'dev', or 'held_out', got {split!r}")
         return tuple(PromptRow(messages=row.prompt) for row in rows)
 
 
@@ -300,7 +310,7 @@ def load_preferences(
     *,
     rows: Dataset | None = None,
 ) -> LoadedPreferences:
-    """Parse a preference split into a seeded train slice and a held-out set.
+    """Parse a preference split into train, dev, and held-out sets.
 
     ``rows`` skips ``load_dataset``. The revision SHA is still required,
     and the recorded id, revision, split, sizes, and seed still come from
@@ -309,13 +319,17 @@ def load_preferences(
 
     Every index is shuffled with ``random.Random(seed)`` before any row
     is parsed. Rows are then parsed in that order until
-    ``slice_size + held_out_size`` rows are kept. Rows after that point
-    are not parsed and are not tokenized. Drop counts cover the examined
-    rows only. ``rows_seen`` is the length of the frame.
+    ``slice_size + dev_size + held_out_size`` rows are kept. Rows after
+    that point are not parsed and are not tokenized. Drop counts cover
+    the examined rows only. ``rows_seen`` is the length of the frame.
     ``rows_examined`` is how many rows were parsed. The shuffle does not
     reseed the global Python, NumPy, or torch generators, and it does
     not sort the draw. The first ``slice_size`` kept rows are the train
     slice. The next ``held_out_size`` kept rows are the held-out set.
+    The next ``dev_size`` kept rows are the dev split. ``dev_size`` 0
+    leaves the dev split empty, and the held-out set is then the next
+    kept rows after the train slice. A non-zero ``dev_size`` does not
+    move the train slice or the held-out set.
 
     Args:
         config: Reads ``seed`` and the dataset fields named on
@@ -327,9 +341,10 @@ def load_preferences(
     Raises:
         ValueError: The revision is not a SHA, the columns are missing,
             or the walk ends with fewer kept rows than
-            ``slice_size + held_out_size``. The message names both sizes,
-            the kept count, ``rows_seen``, ``rows_examined``, and the
-            five drop counts.
+            ``slice_size + dev_size + held_out_size``. The message names
+            ``slice_size``, ``dev_size``, and ``held_out_size``, the kept
+            count, ``rows_seen``, ``rows_examined``, and the five drop
+            counts.
     """
     if not isinstance(config, TrainingConfig):
         raise TypeError(f"config must be TrainingConfig, got {type(config).__name__}")
@@ -351,8 +366,9 @@ def load_preferences(
     kept: list[PreferenceRow] = []
     max_length = config.dataset.max_seq_length
     slice_size = config.dataset.slice_size
+    dev_size = config.dataset.dev_size
     held_out_size = config.dataset.held_out_size
-    need = slice_size + held_out_size
+    need = slice_size + dev_size + held_out_size
     order = list(range(rows_seen))
     random.Random(config.seed).shuffle(order)
     examined = 0
@@ -376,7 +392,8 @@ def load_preferences(
 
     if len(kept) < need:
         raise ValueError(
-            f"slice_size {slice_size} plus held_out_size {held_out_size} is {need}, "
+            f"slice_size {slice_size} plus dev_size {dev_size} plus "
+            f"held_out_size {held_out_size} is {need}, "
             f"and {len(kept)} rows were kept "
             f"(rows_seen={rows_seen}, rows_examined={examined}, "
             f"unparsed={unparsed}, mismatched_prefix={mismatched}, "
@@ -386,11 +403,13 @@ def load_preferences(
 
     train = tuple(kept[:slice_size])
     held = tuple(kept[slice_size : slice_size + held_out_size])
+    dev = tuple(kept[slice_size + held_out_size : slice_size + held_out_size + dev_size])
     return LoadedPreferences(
         dataset_name=config.dataset.dataset_name,
         dataset_revision=revision,
         dataset_split=config.dataset.dataset_split,
         slice_size=slice_size,
+        dev_size=dev_size,
         held_out_size=held_out_size,
         seed=config.seed,
         max_seq_length=max_length,
@@ -402,6 +421,7 @@ def load_preferences(
         identical=identical,
         over_length=over_length,
         train=train,
+        dev=dev,
         held_out=held,
     )
 
@@ -409,10 +429,11 @@ def load_preferences(
 def dataset_run_record(loaded: LoadedPreferences) -> dict[str, object]:
     """JSON-ready counts for ``{output_dir}/run.json``.
 
-    ``train_rows`` and ``held_out_rows`` are the sizes of the two sets
-    after the slice. ``rows_seen`` is the length of the frame.
-    ``rows_examined`` is how many rows were parsed. Drop counts cover
-    the examined rows only.
+    ``train_rows``, ``dev_rows``, and ``held_out_rows`` are the sizes of
+    the three sets. ``kept_rows`` is their sum. The keep rate is
+    ``kept_rows / rows_examined``. ``rows_seen`` is the length of the
+    frame. ``rows_examined`` is how many rows were parsed. Drop counts
+    cover the examined rows only.
     """
     if not isinstance(loaded, LoadedPreferences):
         raise TypeError(f"loaded must be LoadedPreferences, got {type(loaded).__name__}")
@@ -421,6 +442,7 @@ def dataset_run_record(loaded: LoadedPreferences) -> dict[str, object]:
         "dataset_revision": loaded.dataset_revision,
         "dataset_split": loaded.dataset_split,
         "slice_size": loaded.slice_size,
+        "dev_size": loaded.dev_size,
         "held_out_size": loaded.held_out_size,
         "seed": loaded.seed,
         "max_seq_length": loaded.max_seq_length,
@@ -432,7 +454,9 @@ def dataset_run_record(loaded: LoadedPreferences) -> dict[str, object]:
         "identical": loaded.identical,
         "over_length": loaded.over_length,
         "train_rows": len(loaded.train),
+        "dev_rows": len(loaded.dev),
         "held_out_rows": len(loaded.held_out),
+        "kept_rows": len(loaded.train) + len(loaded.dev) + len(loaded.held_out),
     }
 
 

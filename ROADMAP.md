@@ -2242,15 +2242,15 @@ Cover:
 The exit criterion for Stage 1 is one honest, reproducible comparison against TRL, including
 whatever it shows.
 
-### [ ] S1.1 Pre-registration
-Write `benchmarks/PREREG.md` **before** any GPU run. It fixes:
+### [~] S1.1 Pre-registration
+Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - **Model:** Qwen2.5-0.5B-Instruct, unless the owner changes it.
 - **Data:** an HH-RLHF slice with fixed held-out split.
 - **Seeds:** 3.
 - **Budget:** steps / tokens.
 - **Metrics:**
   - held-out reward-model score
-  - length-controlled win-rate vs SFT
+  - length-controlled win-rate vs the starting policy
   - KL to reference
   - mean response length
   - wall-clock time
@@ -2258,6 +2258,106 @@ Write `benchmarks/PREREG.md` **before** any GPU run. It fixes:
   - generation vs train time per step
 - **Pass/fail criteria** for "ours matches TRL", stated in advance.
 - Notes:
+  - 2026-12-22. Step A scored four reward models on CPU fp32
+    (torch 2.15.0+cpu, transformers 5.22.0, 16 threads). The P2000
+    was not used. `trust_remote_code` was off. Pairs are
+    `load_preferences` on `Anthropic/hh-rlhf` at
+    `09be8c5bbc57cb3887f3a9732ad6aa7ec602a1fa`, split `train`, seed 42,
+    slice 1024, held-out 256, `max_seq_length` 512. The length filter
+    is `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775`. The loader saw 160800
+    rows, examined 1416, and kept 256 held-out. Accuracy is strict
+    `score(chosen) > score(rejected)`. There were 0 ties, 0 template
+    failures, and 0 over-length rows on the reward-model tokenizers.
+    The longer character completion wins 131/256 (0.51171875), with 2
+    length ties. The file is `benchmarks/results/s1.1-rm-heldout.json`.
+  - 2026-12-22. The step-A files stored win counts, not pair bits, and
+    `/tmp` had been cleared. Pair bits for GRM-gemma2-2B and Skywork
+    Qwen3-0.6B were scored again on the same 256 pairs. The new counts
+    matched the original run: GRM 177/256, Skywork-0.6B 167/256, 0
+    ties. Load time, score time, peak RSS, and the Pearson
+    correlations are the original run. Skywork-1.7B and RM-Gemma-2B
+    have no pair bits. Their accuracy intervals are binomial
+    bootstraps of the recorded win count (10000 draws, numpy
+    `default_rng(20261221)`), not a resample of pairs.
+  - 2026-12-22. Paired bootstrap 95% CIs use one shared
+    `default_rng(20261221)`, 10000 resamples of the 256 pair bits,
+    percentiles 2.5 and 97.5.
+    `Ray2333/GRM-gemma2-2B-rewardmodel-ft` at
+    `6a6e503f3c03a88e92c34c4e6860045eb88ec6e9`: 177/256 = 0.69140625,
+    CI [0.6328125, 0.74609375]. Pearson character
+    0.25438438088067583, token 0.23029700863150912 (n=512, chosen and
+    rejected pooled). Load 63.38919245000034 s, score
+    1264.1342839940007 s, peak RSS 15981940 KiB (15.24 GiB). Batch 2.
+    `Skywork/Skywork-Reward-V2-Qwen3-0.6B` at
+    `8c14a4e9e6321deaf572544339b16b8d6bbe8886`: 167/256 = 0.65234375,
+    CI [0.59375, 0.7109375]. Pearson character 0.30502761878124884,
+    token 0.26870507323847814. Load 24.077429478998965 s, score
+    604.7103548890009 s, peak RSS 3994492 KiB (3.81 GiB). Batch 8.
+    Partly in-distribution on HH-RLHF: SynPref Stage 1 uses Preference
+    700K (`hendrydong/preference_700K`), whose card lists HH-RLHF. The
+    fraction of the 26M curated mix is not stated.
+    `Skywork/Skywork-Reward-V2-Qwen3-1.7B` at
+    `e51ea3e08fb81326c3b812a7ff0cb9cee83e59cc`: 167/256 = 0.65234375,
+    count-only CI [0.59375, 0.7109375]. Pearson character
+    0.276614998013033, token 0.24801890863170428. Load
+    39.81720527800098 s, score 1113.632558845 s, peak RSS 10613860 KiB
+    (10.12 GiB). Batch 4. Same HH-RLHF caveat.
+    `weqweasdas/RM-Gemma-2B` at
+    `77461496adb80ef21fc72341aaf1b4f53c440e78`: 148/256 = 0.578125,
+    count-only CI [0.515625, 0.640625]. Pearson character
+    0.40363178720801146, token 0.3872229234402205. Load
+    58.89711026899931 s, score 1237.792943164999 s, peak RSS 15328512
+    KiB (14.62 GiB). Batch 2. The card trains on HH-RLHF. The card
+    license is empty. The base `google/gemma-2b-it` is Gemma terms.
+  - 2026-12-22. Accuracy difference, GRM minus Skywork-0.6B, on that
+    same paired bootstrap: 0.0390625 (10/256), CI [-0.0234375,
+    0.1015625]. The interval includes 0. The two models are
+    statistically indistinguishable on these 256 pairs. McNemar's
+    exact two-sided test on the discordant pairs: GRM correct and
+    Skywork wrong on 39, GRM wrong and Skywork correct on 29, 68
+    discordant, p = 0.2749903961710005. Preference agreement is
+    188/256 = 0.734375. That is the two scorers preferring the same
+    completion.
+  - 2026-12-22. Primary scorer is GRM-gemma2-2B at the SHA above.
+    Secondary is Skywork Qwen3-0.6B at the SHA above. The GRM card
+    says Apache-2.0. The weights are a Gemma 2 finetune.
+    `google/gemma-2-2b-it` is Gemma-licensed and gated. This
+    reward-model repo is not gated. The Gemma terms may still apply
+    to the weights. bf16 weight bytes are the Hub parameter count
+    times 2, not a measured GPU allocation: GRM 5228688384,
+    Skywork-0.6B 1192101888, Skywork-1.7B 3441154048, RM-Gemma
+    5012348928. Each fits an L4's 24 GB with nothing else loaded.
+    Not scored: `internlm/internlm2-1_8b-reward`
+    `25f3593492ab4625ce00fce8c5e67802d6e702ca` (auto_map, remote code);
+    `llm-blender/PairRM`
+    `5b880cc73776ac75a835b3e0bd5169bcb5be013b` (pairwise, card lists
+    HH-RLHF); `OpenAssistant/reward-model-deberta-v3-large-v2`
+    `c355404efa9ad2ad069f3a197cae0523c14244fc` (MIT, card lists
+    HH-RLHF, no chat template);
+    `Skywork/Skywork-Reward-V2-Llama-3.2-1B`
+    `b755d39d962b7f92117cfe386d8943cf691f16fb` and
+    `Skywork/Skywork-Reward-V2-Llama-3.2-3B`
+    `beafe5f2e6a275ce8c556f68f2d82de7fefbc3d8` (llama3.2 license, same
+    SynPref mix); `Skywork/Skywork-Reward-V2-Qwen3-4B`
+    `fd958fef475f323f4e6b195930e3dd918485c668` (4022470656 params,
+    outside the band); `RLHFlow/ArmoRM-Llama3-8B-v0.1`
+    `eb2676d20da2f2d41082289d23c59b9f7427f955` (remote code, 8B);
+    `sfairXC/FsfairX-LLaMA3-RM-v0.1`
+    `94fad49f1b3227aa8b566f415a335adb68ec544c` (cc-by-nc-4.0, 8B);
+    `eth-nlped/Qwen2.5-1.5B-pedagogical-rewardmodel`
+    `b1cf3e323398713e10ed88a4dbfa27f4a8f3b8dc` (task mismatch).
+  - 2026-12-22. Step B writes `docs/PREREGISTRATION.md` for DPO only.
+    The checklist path above was `benchmarks/PREREG.md`. The win-rate
+    line above said "vs SFT"; the baseline is the starting policy, not
+    a separately trained SFT. Numeric thresholds in that file are
+    marked `PROPOSED, owner approves`. This item stays `[~]` until the
+    owner approves those lines. No GPU run has started.
+  - 2026-12-22. `scripts/s1_1_rm_heldout.py` writes the pair bits and
+    rebuilds `benchmarks/results/s1.1-rm-heldout.json`. Every field is
+    `recomputed` or `carried over from the step-A session log (not
+    reproducible from the repo)`. Carried-over fields are quoted only
+    in these notes.
 
 ### [ ] S1.2 Benchmark harness
 - Config-driven runner that writes one JSON per run to `benchmarks/results/`: git SHA and dirty flag,
@@ -2266,6 +2366,7 @@ Write `benchmarks/PREREG.md` **before** any GPU run. It fixes:
 - A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) that run the
   same config.
 - A plotting script that reads JSON only.
+- Before the registered run, a CPU CI test shows our scalar DPO loss against TRL 1.17.1 over 32 steps on `tiny_lm` in fp32, with identical batches and matching optimizer settings (AdamW eps, weight decay, no warmup, same `max_grad_norm`). The tolerance is derived from that measurement. The 1e-4 stays `PROPOSED, owner approves` until then.
 - Notes:
   - 2026-11-04: DPO `train_step` was one pair, shape `[1, T]`. Batched
     collation had to land before this harness.
@@ -2290,19 +2391,60 @@ Write `benchmarks/PREREG.md` **before** any GPU run. It fixes:
     command's `run.json`. W&B may come back only as an optional extra,
     with `wandb.init`, a run name, and a test, and never as a field
     that some loops ignore.
+  - 2026-12-22. Evaluation generation for the held-out win-rate
+    must use Hugging Face `generate` with the KV cache on
+    (`use_cache` true). `generate_rollout` still forwards the whole
+    prefix at every new token. A test on `tiny_lm` must show the
+    greedy token ids from that `generate` call match the rollout
+    path's greedy tokens. Greedy on the rollout path is argmax of
+    the next-token logits, with temperature scaling and nucleus
+    sampling off. The test is part of this harness.
+  - 2026-12-22. Before the registered run, a CPU CI test must show
+    our scalar DPO loss against TRL 1.17.1 over 32 steps on `tiny_lm`
+    in fp32. The batches are identical. The optimizer settings match:
+    AdamW eps, weight decay, no warmup, and the same `max_grad_norm`.
+    The claim-2 tolerance is derived from that measurement. The 1e-4
+    in `docs/PREREGISTRATION.md` stays `PROPOSED, owner approves`
+    until then. The test is part of this harness. It is not in this PR.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
 - CPU-tested on a tiny model.
 - Notes:
 
+### [ ] S1.3b Pilot: our DPO, dev split
+- Our DPO only. Three seeds. 32 optimizer steps. No TRL run.
+- Scored on a dev split. The loader places train, then held-out, then dev, so the held-out rows do not depend on `dev_size`. Dev is disjoint from the 1024-row training slice and from the final held-out.
+- `DatasetConfig.dev_size` is the seeded carve. Default 0, so a config that omits it keeps the same train and held-out rows. The CPU test is `tests/test_dataset.py`.
+- Measures the identical-output rate, the lift, the seed SD, wall-clock, and units per hour.
+- After the pilot, re-run `python scripts/s1_4_tost_power.py` with the measured seed SD and the measured lift. The owner then freezes `docs/PREREGISTRATION.md`, before S1.4.
+- Notes:
+  - 2026-12-22. The field, the dev-last carve, and the CPU test are in this PR. The pilot has not been run. `dev_size` 1000 is `PROPOSED, owner approves` in `docs/PREREGISTRATION.md`. The preregistration stays a draft. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves` until the S1.2 CPU test on `tiny_lm` measures our scalar DPO loss against TRL 1.17.1.
+
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
 - Notes:
+  - 2026-12-22. `docs/PREREGISTRATION.md` is a draft. Freeze occurs after
+    pilot S1.3b and before S1.4. The freeze is the commit SHA of that
+    file at that moment. After S1.4 cites that SHA, the file changes
+    only by a dated amendment.
+  - 2026-12-22. `scripts/s1_4_tost_power.py` writes
+    `benchmarks/results/s1.4-tost-power.json`. That file is a sensitivity
+    table. It proposes no margin and no prompt count. S1.3b comes first.
+    The margin and the prompt count are chosen when the post-pilot re-run
+    is frozen. Thresholds stay `PROPOSED, owner approves`.
 
 ### [ ] S1.5 Run: PPO ours vs TRL PPO, 3 seeds
 - Owner GPU run.
 - Notes:
+  - 2026-12-22. TRL 1.17.1, the pin in `pyproject.toml`, has no
+    `PPOTrainer`. The installed package exports `RLOOTrainer`. The
+    title of this item is unchanged. The owner has not picked a
+    baseline. `docs/PREREGISTRATION.md` lists the options. The
+    recommended one, not adopted, is no TRL baseline for PPO and a
+    revisit with GRPO in Stage 2. The others are TRL `RLOOTrainer` at
+    1.17.1, an older pin that still ships `PPOTrainer`, and no TRL
+    baseline with no Stage 2 follow-up.
 
 ### [ ] S1.6 Results write-up
 - README results section generated from the stored JSON, with full scope stated.

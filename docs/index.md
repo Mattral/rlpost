@@ -10,5 +10,6 @@ Start with the [README](../README.md) and [ROADMAP.md](../ROADMAP.md).
 | [educational_deepdive.md](educational_deepdive.md) | The original walkthrough |
 | [core/ARCHITECTURE.md](core/ARCHITECTURE.md) | What the training code still calls |
 | [governance/contributing.md](governance/contributing.md) | Contribution notes |
+| [PREREGISTRATION.md](PREREGISTRATION.md) | Stage 1 DPO comparison. Numeric thresholds are proposed |
 
 [CODE_MAP.md](CODE_MAP.md) is the module-by-module map, written from the code.
