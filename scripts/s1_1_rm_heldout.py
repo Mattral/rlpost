@@ -281,7 +281,8 @@ def quote_violations(root: Path, document: object) -> list[str]:
     ``ROADMAP.md`` and the results JSON are the notes. A digit string that
     the same file already contained on main is a dataset or config fact
     from an earlier commit, such as the HH-RLHF train-split length. This
-    check flags quotations added since that merge-base.
+    check flags quotations added since that merge-base. It needs
+    ``origin/main`` in the checkout. CI fetches full history for that.
     """
     needles = carried_number_texts(document)
     if not needles:
