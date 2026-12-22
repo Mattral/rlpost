@@ -2390,6 +2390,14 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     command's `run.json`. W&B may come back only as an optional extra,
     with `wandb.init`, a run name, and a test, and never as a field
     that some loops ignore.
+  - 2026-12-22. Evaluation generation for the held-out win-rate
+    must use Hugging Face `generate` with the KV cache on
+    (`use_cache` true). `generate_rollout` still forwards the whole
+    prefix at every new token. A test on `tiny_lm` must show the
+    greedy token ids from that `generate` call match the rollout
+    path's greedy tokens. Greedy on the rollout path is argmax of
+    the next-token logits, with temperature scaling and nucleus
+    sampling off. The test is part of this harness.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -2401,6 +2409,10 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - Notes:
   - 2026-12-22. Results cite the commit SHA of `docs/PREREGISTRATION.md`.
     After that citation the file changes only by a dated amendment.
+  - 2026-12-22. `scripts/s1_4_tost_power.py` writes
+    `benchmarks/results/s1.4-tost-power.json`. The preregistration
+    cites that simulation for the proposed margin and the proposed
+    prompt count. Both stay `PROPOSED, owner approves`.
 
 ### [ ] S1.5 Run: PPO ours vs TRL PPO, 3 seeds
 - Owner GPU run.

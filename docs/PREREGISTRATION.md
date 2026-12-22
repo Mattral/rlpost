@@ -41,7 +41,7 @@ Both sides train the same starting checkpoint.
 - Reference: a frozen copy of the starting policy (`frozen_reference_copy`), not a second model id. Dropout is off before the copy.
 - No LoRA. No extra reference model id.
 
-`PROPOSED, owner approves`: `held_out_size` is 1000, so each policy is scored on 1000 held-out prompts. That is the minimum. The training slice stays 1024 kept rows, and the held-out set is the next 1000 kept rows of the same carve.
+`PROPOSED, owner approves`: `held_out_size` is 4000, so each policy is scored on 4000 held-out prompts. The claims section cites the simulation that proposes this count. The training slice stays 1024 kept rows, and the held-out set is the next 4000 kept rows of the same carve.
 
 `PROPOSED, owner approves`: both trainers run on one L4 in bf16. `configs/default.yaml` says `float32`. The S1.4 config is this bf16 run, not an edit of that YAML.
 
@@ -87,7 +87,7 @@ One prompt list per run, shared by our policy, the TRL policy, and the baseline.
 
 The list is `load_preferences(...).held_out`, in that order, with no further shuffle. How `held_out_size` is set is in the comparison section: the harness sets `dataset.held_out_size` on the run config, the loader keeps `slice_size + held_out_size` filtered rows, and the held-out prompts are the ones after the training slice. Those prompts are disjoint from the rows the optimizer sees.
 
-`PROPOSED, owner approves`: that list has 1000 prompts. A carve that cannot keep 1024 training rows plus 1000 held-out rows stops, is recorded, and is kept.
+`PROPOSED, owner approves`: that list has 4000 prompts. A carve that cannot keep 1024 training rows plus 4000 held-out rows stops, is recorded, and is kept.
 
 ## Baseline
 
@@ -111,19 +111,35 @@ Reported for every seed, both trainers, and both scorers:
 
 ## Budget
 
-The compute unit is one DPO optimizer step on one L4.
+Two different units appear below. The training cap counts DPO optimizer steps on one L4. The Colab figure converts the wall-clock stop into compute units, and that rate is unverified.
 
-`PROPOSED, owner approves`: the cap is 32 optimizer steps per run, and 192 optimizer steps for the whole comparison (3 seeds × 2 trainers). A trainer whose optimizer loop is still going after 90 minutes of L4 wall-clock is stopped, recorded as over budget, and kept. Generation time and scoring time are outside that 90 minutes. They are recorded on their own and do not spend the step cap.
+`PROPOSED, owner approves`:
+
+- 32-step is per run. One run is one trainer and one seed. The cap is 32 optimizer steps. Generation steps are outside it.
+- 192-step is the comparison total: 3 seeds × 2 trainers × 32 optimizer steps. It is the sum of the six runs.
+- 90-minute is per run. It is the wall-clock of that run's optimizer loop on one L4. A loop still going at 90 minutes is stopped, recorded as over budget, and kept. Six runs, one after another, can spend 540 minutes of optimizer time before this stop has fired on each of them. Generation time and scoring time sit outside each run's 90 minutes. They are recorded on their own and do not spend the step cap.
+
+Colab compute units, unverified. The assumption is 2.0 L4 units per hour. Google does not publish that rate, and this repository has not read a Colab balance. At that rate, one run that hits the 90-minute stop spends 3.0 units, and six serial runs that each hit it spend 18.0 units. Generation and scoring are outside those products. The arithmetic is in [`benchmarks/results/s1.4-tost-power.json`](../benchmarks/results/s1.4-tost-power.json) under `budget`, with `colab_l4_units_per_hour_status` set to `unverified`.
 
 ## Claims
 
-Both claims use the primary scorer's length-controlled win-rate. Three seeds are the whole sample. The tests below are low-powered, and a failure to show a claim is reported.
+Both claims use the primary scorer's length-controlled win-rate. Three seeds are the whole sample for the pooled intervals.
+
+The resampling unit inside a seed is the held-out prompt. Our policy, the TRL policy, and the baseline use that same prompt list, in that same order. The outer unit is the seed. Each seed's length-controlled win-rate, tie count, and KL are reported beside the pooled mean.
+
+[`benchmarks/results/s1.4-tost-power.json`](../benchmarks/results/s1.4-tost-power.json) is the power simulation, rebuilt by `scripts/s1_4_tost_power.py`. The file records its assumptions. The paired outcome on a prompt is -1, 0, or +1. Discordance rates are 0.2, 0.3, and 0.5. The true difference is 0. The seed-level standard deviations are 0, 0.01, and 0.02, and those three values are assumptions. The planning slice is discordance 0.5 and seed SD 0.01. The run is 10000 replicates from `numpy` `default_rng(20261222)`. The simulated estimand is the paired win-rate difference, standing in for the length-controlled difference.
+
+`PROPOSED, owner approves`: M is 0.05, and each policy is scored on 4000 held-out prompts. On the planning slice that cell declares equivalence on 6210 of 10000 replicates. The file's target is 0.8, and `target_met` is false. 3786 of those 10000 replicates have a CI wider than M. The same margin and prompt count with seed SD 0 declares equivalence on 8302 of 10000 replicates.
 
 `PROPOSED, owner approves`: claim 1, "DPO beats baseline". For one trainer, let r1, r2, r3 be the three seed-level length-controlled win-rates against the starting policy. The claim holds when the mean is greater than 0.5 and the lower end of the Student-t 95% interval for that mean, df = 2, is greater than 0.5. It is reported separately for our trainer and for TRL.
 
-`PROPOSED, owner approves`: claim 2, "ours matches TRL within margin M". M is 0.02. Let delta_s be the ours length-controlled win-rate minus the TRL length-controlled win-rate on seed s. Let delta_bar be the mean of the three deltas, and let s_delta be their sample standard deviation. The equivalence test is TOST at alpha 0.05 with df = 2, using s_delta / sqrt(3) as the standard error: reject both `delta_bar <= -M` and `delta_bar >= M` with one-sided t tests. Equivalence is the match. When the absolute value of delta_bar is at most M and TOST does not reject, the report says `inside M, equivalence not shown`. When the absolute value of delta_bar is greater than M, the match claim fails.
+`PROPOSED, owner approves`: the expected length-controlled win-rate against the starting policy, after 32 steps on the 1024-row slice, is 0.55, a lift of 0.05. That lift is a planning assumption. This repository has no measured DPO win-rate on that slice. At 4000 prompts and seed SD 0.01, the simulation shows the claim holding on 9033 of 10000 replicates. The smallest simulated lift with a claim-1 rate of at least 0.8 at that design is 0.05. A true lift smaller than that detectable lift does not show the claim. At lift 0.03, with 4000 prompts and seed SD 0.01, the claim holds on 5790 of 10000 replicates. On a miss, the lower end of the 95% interval stays at or below 0.5. The run is kept and reported as claim 1 not shown.
 
-`PROPOSED, owner approves`: a null result is a finished comparison in which claim 1 is false for both trainers, or claim 2 is not equivalence. The null is reported as a null. It is not dropped.
+`PROPOSED, owner approves`: claim 2, "ours matches TRL within margin M". M is 0.05. Let delta_s be the ours length-controlled win-rate minus the TRL length-controlled win-rate on seed s. Let delta_bar be the mean of the three deltas, and let s_delta be their sample standard deviation. The equivalence test is TOST at alpha 0.05 with df = 2, using s_delta / sqrt(3) as the standard error: reject both `delta_bar <= -M` and `delta_bar >= M` with one-sided t tests. That test is the 90% interval lying inside [-M, M].
+
+The width of the interval is the upper end minus the lower end. A width greater than M is reported as `inconclusive (underpowered)`, and it is not called equivalent. Equivalence requires the interval inside [-M, M] and a width of at most M. When the width is at most M, the absolute value of delta_bar is at most M, and the interval is not inside [-M, M], the report says `inside M, equivalence not shown`. When the absolute value of delta_bar is greater than M, the match claim fails. A failure whose interval is also wider than M is still not called equivalence.
+
+`PROPOSED, owner approves`: a null result is a finished comparison in which claim 1 is not shown for both trainers, or claim 2 is not equivalence, including a match reported as `inconclusive (underpowered)`. The null is reported as a null. It is kept.
 
 The disagreement rule in the scorer section uses this same proposed M as its absolute-gap threshold.
 

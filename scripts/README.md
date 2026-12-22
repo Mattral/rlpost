@@ -16,3 +16,11 @@ python scripts/s1_1_rm_heldout.py assemble --pair-bits /tmp/s11_pair_outcomes.js
 ```
 
 `score` is a CPU fp32 run of the primary and secondary scorers. It writes pair bits and does not write the results file. `assemble` rebuilds `benchmarks/results/s1.1-rm-heldout.json`. Each field is `recomputed` or `carried over from the step-A session log (not reproducible from the repo)`. Carried-over values are copied from the results file. They are quoted in the S1.1 notes in `ROADMAP.md`.
+
+`s1_4_tost_power.py` simulates the pre-registered match claim. From the repository root:
+
+```
+python scripts/s1_4_tost_power.py
+```
+
+The script writes `benchmarks/results/s1.4-tost-power.json`. The grid is margins 0.02, 0.03, and 0.05, prompt counts 1000, 2000, and 4000, and discordance rates 0.2, 0.3, and 0.5, with three seeds. The seed-level standard deviations are the assumptions 0, 0.01, and 0.02. `docs/PREREGISTRATION.md` cites the file. The thresholds there stay proposed.
