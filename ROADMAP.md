@@ -2404,15 +2404,27 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - CPU-tested on a tiny model.
 - Notes:
 
+### [ ] S1.3b Pilot: our DPO, dev split
+- Our DPO only. Three seeds. 32 optimizer steps. No TRL run.
+- Scored on a dev split disjoint from the 1024-row training slice and from the final held-out.
+- `DatasetConfig.dev_size` is the seeded carve. Default 0, so a config that omits it keeps the current train-then-held-out draw. The CPU test is `tests/test_dataset.py`.
+- Measures the identical-output rate, the lift, the seed SD, wall-clock, and units per hour.
+- After the pilot, re-run `python scripts/s1_4_tost_power.py` with the measured seed SD and the measured lift. The owner then freezes `docs/PREREGISTRATION.md`, before S1.4.
+- Notes:
+  - 2026-12-22. The field, the carve, and the CPU test are in this PR. The pilot has not been run. `dev_size` 1000 is `PROPOSED, owner approves` in `docs/PREREGISTRATION.md`. The preregistration stays a draft.
+
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
 - Notes:
-  - 2026-12-22. Results cite the commit SHA of `docs/PREREGISTRATION.md`.
-    After that citation the file changes only by a dated amendment.
+  - 2026-12-22. `docs/PREREGISTRATION.md` is a draft. Freeze occurs after
+    pilot S1.3b and before S1.4. The freeze is the commit SHA of that
+    file at that moment. After S1.4 cites that SHA, the file changes
+    only by a dated amendment.
   - 2026-12-22. `scripts/s1_4_tost_power.py` writes
-    `benchmarks/results/s1.4-tost-power.json`. The preregistration
-    cites that simulation for the proposed margin and the proposed
-    prompt count. Both stay `PROPOSED, owner approves`.
+    `benchmarks/results/s1.4-tost-power.json`. That file is a sensitivity
+    table. It proposes no margin and no prompt count. S1.3b comes first.
+    The margin and the prompt count are chosen when the post-pilot re-run
+    is frozen. Thresholds stay `PROPOSED, owner approves`.
 
 ### [ ] S1.5 Run: PPO ours vs TRL PPO, 3 seeds
 - Owner GPU run.

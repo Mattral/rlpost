@@ -35,16 +35,51 @@ def test_a_ci_wider_than_the_margin_is_not_equivalence() -> None:
 
 def test_results_file_matches_the_script() -> None:
     document = build_document()
+    assert build_document(seed_sd=0.01, lift=0.05) == document
     assert dumps(document) == RESULTS.read_text()
+    assert len(document["cells"]) == 81
+    assert len(document["claim1_cells"]) == 45
     proposal = document["proposal"]
-    assert proposal["margin"] == 0.05
-    assert proposal["n_prompts"] == 4000
-    assert proposal["n_equivalent"] == 6210
-    assert proposal["target_met"] is False
+    assert proposal["margin"] is None
+    assert proposal["n_prompts"] is None
+    assert proposal["planning_cells_at_target"] == 0
+    assert proposal["eligible_cells"] == 0
+    assert proposal["max_eligible_margin"] == 0.01
+    planning = [
+        cell
+        for cell in document["cells"]
+        if cell["discordance"] == 0.5
+        and cell["seed_sd"] == 0.01
+        and cell["margin"] == 0.05
+        and cell["n_prompts"] == 4000
+    ]
+    assert len(planning) == 1
+    assert planning[0]["n_equivalent"] == 6210
+    assert planning[0]["n_wider_than_margin"] == 3786
+    zero_seed = [
+        cell
+        for cell in document["cells"]
+        if cell["discordance"] == 0.5
+        and cell["seed_sd"] == 0.0
+        and cell["margin"] == 0.05
+        and cell["n_prompts"] == 4000
+    ]
+    assert zero_seed[0]["n_equivalent"] == 8302
     claim1 = document["claim1"]
     assert claim1["expected_lift"] == 0.05
-    assert claim1["n_claim_holds"] == 9033
-    assert claim1["detectable_lift"] == 0.05
-    assert document["budget"]["colab_l4_units_per_hour_status"] == "unverified"
+    row = next(item for item in claim1["by_prompt_count"] if item["n_prompts"] == 4000)
+    assert row["n_claim_holds_at_expected_lift"] == 9033
+    assert row["detectable_lift"] == 0.05
+    small_lift = next(
+        item
+        for item in document["claim1_cells"]
+        if item["lift"] == 0.03 and item["n_prompts"] == 4000 and item["seed_sd"] == 0.01
+    )
+    assert small_lift["n_claim_holds"] == 5790
+    budget = document["budget"]
+    assert budget["colab_l4_units_per_hour_status"] == "unverified"
+    assert budget["total_units"] == 36.0
+    assert budget["covers"] == "training, generation, and scoring"
+    assert "units_per_run_at_the_stop" not in budget
     assert "APPROVED" not in RESULTS.read_text()
     assert "APPROVED" not in PREREG.read_text()

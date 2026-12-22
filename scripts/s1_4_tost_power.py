@@ -1,11 +1,13 @@
-"""Power of the pre-registered DPO match claim.
+"""Sensitivity table for a future DPO equivalence claim.
 
 The estimand is the paired win-rate difference, a stand-in for the
-length-controlled difference. Length control is not simulated.
+length-controlled difference. Length control is not simulated. This
+script proposes no margin and no prompt count. After pilot S1.3b,
+re-run with the measured seed SD and the measured lift:
 
-Run from the repository root:
+    python scripts/s1_4_tost_power.py --seed-sd SEED_SD --lift LIFT
 
-    python scripts/s1_4_tost_power.py
+The default run writes the pre-pilot table.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ STEPS_PER_RUN = 32
 RUNS = 6
 MINUTES_PER_RUN = 90
 COLAB_UNITS_PER_HOUR = 2.0
+TOTAL_UNITS = 36.0
 DEFAULT_OUT = Path("benchmarks/results/s1.4-tost-power.json")
 
 
@@ -121,48 +124,60 @@ def _claim1_holds(
     return int(((mean > 0.5) & (lower > 0.5)).sum())
 
 
-def _propose(cells: list[dict[str, object]]) -> dict[str, object]:
+def _proposal(cells: list[dict[str, object]], *, seed_sd: float, lift: float) -> dict[str, object]:
+    """Eligibility only. This script does not adopt a margin."""
     planning = [
         cell
         for cell in cells
-        if cell["discordance"] == PLANNING_DISCORDANCE and cell["seed_sd"] == PLANNING_SEED_SD
+        if cell["discordance"] == PLANNING_DISCORDANCE and cell["seed_sd"] == seed_sd
     ]
-    meeting = [cell for cell in planning if int(cell["n_equivalent"]) / REPLICATES >= TARGET_POWER]
-    if meeting:
-        chosen = min(meeting, key=lambda cell: (cell["margin"], cell["n_prompts"]))
-        target_met = True
-    else:
-        chosen = min(
-            planning,
-            key=lambda cell: (-int(cell["n_equivalent"]), cell["margin"], cell["n_prompts"]),
+    at_target = [
+        cell for cell in planning if int(cell["n_equivalent"]) / REPLICATES >= TARGET_POWER
+    ]
+    max_eligible = lift / 5.0
+    eligible = [cell for cell in at_target if float(cell["margin"]) <= max_eligible]
+    eligible_rows = [
+        {
+            "margin": cell["margin"],
+            "n_prompts": cell["n_prompts"],
+            "n_equivalent": cell["n_equivalent"],
+        }
+        for cell in sorted(
+            eligible, key=lambda cell: (float(cell["margin"]), int(cell["n_prompts"]))
         )
-        target_met = False
+    ]
     return {
-        "margin": chosen["margin"],
-        "n_prompts": chosen["n_prompts"],
+        "margin": None,
+        "n_prompts": None,
         "discordance": PLANNING_DISCORDANCE,
-        "seed_sd": PLANNING_SEED_SD,
-        "n_equivalent": chosen["n_equivalent"],
+        "seed_sd": seed_sd,
         "replicates": REPLICATES,
         "target_power": TARGET_POWER,
-        "target_met": target_met,
+        "planning_cells": len(planning),
+        "planning_cells_at_target": len(at_target),
+        "lift_for_the_margin_rule": lift,
+        "max_eligible_margin": max_eligible,
+        "eligible_cells": len(eligible_rows),
+        "eligible": eligible_rows,
         "rule": (
-            "Planning slice: true difference 0, discordance "
-            f"{PLANNING_DISCORDANCE}, seed SD {PLANNING_SEED_SD}. "
-            "If any cell on that slice declares equivalence on at least "
-            f"{TARGET_POWER} of replicates, pick the smallest margin, then "
-            "the smallest prompt count. Otherwise pick the most equivalent "
-            "calls, then the smallest margin, then the smallest prompt count."
+            "No margin and no held-out prompt count are proposed before pilot "
+            "S1.3b. After the pilot, re-run this script with the measured seed "
+            "SD and the measured mean lift. A margin is eligible only when its "
+            f"equivalence rate is at least {TARGET_POWER} and the margin is at "
+            "most one fifth of that lift. planning_cells_at_target and "
+            "eligible_cells count those cells. This script does not adopt a margin."
         ),
     }
 
 
-def _detectable_lift(claim1: list[dict[str, object]], n_prompts: int) -> float | None:
+def _detectable_lift(
+    claim1: list[dict[str, object]], n_prompts: int, seed_sd: float
+) -> float | None:
     hits = [
         cell
         for cell in claim1
         if cell["n_prompts"] == n_prompts
-        and cell["seed_sd"] == PLANNING_SEED_SD
+        and cell["seed_sd"] == seed_sd
         and int(cell["n_claim_holds"]) / REPLICATES >= TARGET_POWER
     ]
     if not hits:
@@ -170,14 +185,47 @@ def _detectable_lift(claim1: list[dict[str, object]], n_prompts: int) -> float |
     return float(min(hits, key=lambda cell: float(cell["lift"]))["lift"])
 
 
-def build_document(rng: np.random.Generator | None = None) -> dict[str, object]:
-    """One full grid. The default generator is ``default_rng(20261222)``."""
-    if rng is None:
-        rng = np.random.default_rng(RNG_SEED)
-    t_tost = t_quantile_df2(0.95)
-    t_claim1 = t_quantile_df2(0.975)
-    cells: list[dict[str, object]] = []
-    for seed_sd in SEED_SDS:
+def _claim1_report(
+    claim1: list[dict[str, object]], *, seed_sd: float, lift: float
+) -> dict[str, object]:
+    rows: list[dict[str, object]] = []
+    for n_prompts in N_PROMPTS:
+        holds = [
+            row["n_claim_holds"]
+            for row in claim1
+            if row["n_prompts"] == n_prompts and row["seed_sd"] == seed_sd and row["lift"] == lift
+        ]
+        rows.append(
+            {
+                "n_prompts": n_prompts,
+                "seed_sd": seed_sd,
+                "detectable_lift": _detectable_lift(claim1, n_prompts, seed_sd),
+                "n_claim_holds_at_expected_lift": holds[0] if holds else None,
+            }
+        )
+    return {
+        "expected_lift": lift,
+        "expected_lift_note": (
+            "Planning assumption for 32 optimizer steps on the 1024-row "
+            "training slice. Not a measured win-rate. No prompt count is proposed."
+        ),
+        "seed_sd": seed_sd,
+        "by_prompt_count": rows,
+        "detectable_rule": (
+            "Smallest simulated lift whose claim-1 rate is at least 0.8 at "
+            "that prompt count and this seed SD. No prompt count is proposed."
+        ),
+    }
+
+
+def _append_match_cells(
+    rng: np.random.Generator,
+    cells: list[dict[str, object]],
+    seed_sds: tuple[float, ...] | list[float],
+    t_tost: float,
+) -> None:
+    """Same nest as the locked grid: seed SD, discordance, prompt count, margin."""
+    for seed_sd in seed_sds:
         for discordance in DISCORDANCE_RATES:
             for n_prompts in N_PROMPTS:
                 deltas = _paired_differences(rng, n_prompts, discordance, seed_sd)
@@ -195,10 +243,19 @@ def build_document(rng: np.random.Generator | None = None) -> dict[str, object]:
                             **counts,
                         }
                     )
-    claim1: list[dict[str, object]] = []
-    for seed_sd in SEED_SDS:
+
+
+def _append_claim1_cells(
+    rng: np.random.Generator,
+    claim1: list[dict[str, object]],
+    seed_sds: tuple[float, ...] | list[float],
+    lifts: tuple[float, ...] | list[float],
+    t_claim1: float,
+) -> None:
+    """Same nest as the locked grid: seed SD, prompt count, lift."""
+    for seed_sd in seed_sds:
         for n_prompts in N_PROMPTS:
-            for lift in LIFTS:
+            for lift in lifts:
                 n_holds = _claim1_holds(rng, n_prompts, lift, seed_sd, t_claim1)
                 claim1.append(
                     {
@@ -211,16 +268,42 @@ def build_document(rng: np.random.Generator | None = None) -> dict[str, object]:
                         "n_claim_holds": n_holds,
                     }
                 )
-    proposal = _propose(cells)
-    detectable = _detectable_lift(claim1, int(proposal["n_prompts"]))
-    expected_rows = [
-        row
-        for row in claim1
-        if row["lift"] == EXPECTED_LIFT
-        and row["n_prompts"] == proposal["n_prompts"]
-        and row["seed_sd"] == PLANNING_SEED_SD
-    ]
-    per_run_hours = MINUTES_PER_RUN / 60.0
+
+
+def build_document(
+    rng: np.random.Generator | None = None,
+    *,
+    seed_sd: float | None = None,
+    lift: float | None = None,
+) -> dict[str, object]:
+    """One full grid. The default generator is ``default_rng(20261222)``.
+
+    ``seed_sd`` and ``lift`` are the S1.3b measurements. Omitted, they stay
+    the planning assumptions. A value outside the locked grid is simulated
+    after that grid, so the default document keeps the locked draws.
+    """
+    if rng is None:
+        rng = np.random.default_rng(RNG_SEED)
+    planning_sd = PLANNING_SEED_SD if seed_sd is None else seed_sd
+    planning_lift = EXPECTED_LIFT if lift is None else lift
+    t_tost = t_quantile_df2(0.95)
+    t_claim1 = t_quantile_df2(0.975)
+    cells: list[dict[str, object]] = []
+    _append_match_cells(rng, cells, SEED_SDS, t_tost)
+    claim1: list[dict[str, object]] = []
+    _append_claim1_cells(rng, claim1, SEED_SDS, LIFTS, t_claim1)
+    # Measured values that are already on the grid do not draw again.
+    if planning_sd not in SEED_SDS:
+        _append_match_cells(rng, cells, (planning_sd,), t_tost)
+        _append_claim1_cells(rng, claim1, (planning_sd,), LIFTS, t_claim1)
+    if planning_lift not in LIFTS:
+        lift_seeds: tuple[float, ...] | list[float] = (
+            SEED_SDS if planning_sd in SEED_SDS else (planning_sd,)
+        )
+        _append_claim1_cells(rng, claim1, lift_seeds, (planning_lift,), t_claim1)
+    proposal = _proposal(cells, seed_sd=planning_sd, lift=planning_lift)
+    claim1_report = _claim1_report(claim1, seed_sd=planning_sd, lift=planning_lift)
+    training_units = RUNS * (MINUTES_PER_RUN / 60.0) * COLAB_UNITS_PER_HOUR
     return {
         "item": "S1.4-tost-power",
         "kind": "simulation",
@@ -235,7 +318,8 @@ def build_document(rng: np.random.Generator | None = None) -> dict[str, object]:
             "seed_variance_note": (
                 "Seed-level variance is the square of the seed SD. "
                 "The SD values are assumptions: 0, 0.01, and 0.02. "
-                "No run in this repository estimates them."
+                "No run in this repository estimates them. Pilot S1.3b "
+                "is the run that measures the seed SD."
             ),
             "replicates": REPLICATES,
             "rng": "numpy.random.default_rng",
@@ -260,41 +344,48 @@ def build_document(rng: np.random.Generator | None = None) -> dict[str, object]:
             "expected_dpo_win_rate": 0.5 + EXPECTED_LIFT,
             "expected_dpo_note": (
                 "Planning assumption for 32 optimizer steps on the 1024-row "
-                "training slice. Not a measured win-rate."
+                "training slice. Not a measured win-rate. No prompt count "
+                "is proposed."
             ),
             "colab_l4_units_per_hour": COLAB_UNITS_PER_HOUR,
             "colab_l4_units_per_hour_status": "unverified",
             "colab_note": (
                 "Google does not publish an L4 compute-unit rate, and this "
                 "repository has not read a Colab balance. 2.0 units per hour "
-                "is an assumption."
+                "is an assumption. The cap that uses this rate is "
+                "budget.total_units, and it covers training, generation, "
+                "and scoring."
             ),
         },
         "cells": cells,
         "claim1_cells": claim1,
         "proposal": proposal,
-        "claim1": {
-            "expected_lift": EXPECTED_LIFT,
-            "n_prompts": proposal["n_prompts"],
-            "seed_sd": PLANNING_SEED_SD,
-            "n_claim_holds": expected_rows[0]["n_claim_holds"],
-            "replicates": REPLICATES,
-            "detectable_lift": detectable,
-            "detectable_rule": (
-                "Smallest simulated lift whose claim-1 rate is at least "
-                "0.8 at the proposed prompt count and seed SD 0.01."
-            ),
-        },
+        "claim1": claim1_report,
         "budget": {
             "steps_per_run": STEPS_PER_RUN,
             "steps_total": STEPS_PER_RUN * RUNS,
             "runs": RUNS,
-            "minutes_per_run": MINUTES_PER_RUN,
-            "minutes_total_if_every_run_hits_the_stop": MINUTES_PER_RUN * RUNS,
+            "schedule_note": (
+                "32 optimizer steps is one run: one trainer and one seed. "
+                "192 is the comparison schedule, 3 seeds times 2 trainers "
+                "times 32. The schedule is not the cap."
+            ),
             "colab_l4_units_per_hour": COLAB_UNITS_PER_HOUR,
             "colab_l4_units_per_hour_status": "unverified",
-            "units_per_run_at_the_stop": per_run_hours * COLAB_UNITS_PER_HOUR,
-            "units_total_if_every_run_hits_the_stop": (RUNS * per_run_hours * COLAB_UNITS_PER_HOUR),
+            "total_units": TOTAL_UNITS,
+            "covers": "training, generation, and scoring",
+            "hours_at_the_assumed_rate": TOTAL_UNITS / COLAB_UNITS_PER_HOUR,
+            "training_units_in_the_36": training_units,
+            "generation_and_scoring_units_in_the_36": TOTAL_UNITS - training_units,
+            "minutes_behind_the_training_half": MINUTES_PER_RUN,
+            "cap_note": (
+                "One cap of 36 Colab units covers training, generation, and "
+                "scoring. At the unverified rate of 2.0 L4 units per hour, "
+                "36 units is 18 hours. Six runs of 90 minutes of training "
+                "are 18 units and leave out generation and scoring. The "
+                "other 18 units is the allowance for generation and scoring. "
+                "The 90-minute figure sizes that split. It is not a separate stop."
+            ),
         },
     }
 
@@ -306,23 +397,34 @@ def dumps(document: dict[str, object]) -> str:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", default=str(DEFAULT_OUT), help="results JSON path")
+    parser.add_argument(
+        "--seed-sd",
+        type=float,
+        default=None,
+        help="Measured seed SD from pilot S1.3b. Default: the planning assumption 0.01.",
+    )
+    parser.add_argument(
+        "--lift",
+        type=float,
+        default=None,
+        help="Measured mean lift from pilot S1.3b. Default: the planning assumption 0.05.",
+    )
     args = parser.parse_args(argv)
-    document = build_document()
+    document = build_document(seed_sd=args.seed_sd, lift=args.lift)
     path = Path(args.out)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(dumps(document))
     proposal = document["proposal"]
     claim1 = document["claim1"]
     print(
-        f"propose M={proposal['margin']} n={proposal['n_prompts']} "
-        f"equivalent {proposal['n_equivalent']}/{REPLICATES} "
-        f"target_met={proposal['target_met']}",
+        "no margin proposed "
+        f"planning_cells_at_target={proposal['planning_cells_at_target']} "
+        f"eligible_cells={proposal['eligible_cells']} "
+        f"max_eligible_margin={proposal['max_eligible_margin']}",
         flush=True,
     )
     print(
-        f"claim1 lift {claim1['expected_lift']} holds "
-        f"{claim1['n_claim_holds']}/{REPLICATES} "
-        f"detectable_lift={claim1['detectable_lift']}",
+        f"claim1 lift {claim1['expected_lift']} no prompt count proposed",
         flush=True,
     )
 

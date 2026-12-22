@@ -25,7 +25,7 @@
       0.01,
       0.02
     ],
-    "seed_variance_note": "Seed-level variance is the square of the seed SD. The SD values are assumptions: 0, 0.01, and 0.02. No run in this repository estimates them.",
+    "seed_variance_note": "Seed-level variance is the square of the seed SD. The SD values are assumptions: 0, 0.01, and 0.02. No run in this repository estimates them. Pilot S1.3b is the run that measures the seed SD.",
     "replicates": 10000,
     "rng": "numpy.random.default_rng",
     "rng_seed": 20261222,
@@ -38,10 +38,10 @@
     "target_power": 0.8,
     "expected_dpo_lift": 0.05,
     "expected_dpo_win_rate": 0.55,
-    "expected_dpo_note": "Planning assumption for 32 optimizer steps on the 1024-row training slice. Not a measured win-rate.",
+    "expected_dpo_note": "Planning assumption for 32 optimizer steps on the 1024-row training slice. Not a measured win-rate. No prompt count is proposed.",
     "colab_l4_units_per_hour": 2.0,
     "colab_l4_units_per_hour_status": "unverified",
-    "colab_note": "Google does not publish an L4 compute-unit rate, and this repository has not read a Colab balance. 2.0 units per hour is an assumption."
+    "colab_note": "Google does not publish an L4 compute-unit rate, and this repository has not read a Colab balance. 2.0 units per hour is an assumption. The cap that uses this rate is budget.total_units, and it covers training, generation, and scoring."
   },
   "cells": [
     {
@@ -1506,34 +1506,59 @@
     }
   ],
   "proposal": {
-    "margin": 0.05,
-    "n_prompts": 4000,
+    "margin": null,
+    "n_prompts": null,
     "discordance": 0.5,
     "seed_sd": 0.01,
-    "n_equivalent": 6210,
     "replicates": 10000,
     "target_power": 0.8,
-    "target_met": false,
-    "rule": "Planning slice: true difference 0, discordance 0.5, seed SD 0.01. If any cell on that slice declares equivalence on at least 0.8 of replicates, pick the smallest margin, then the smallest prompt count. Otherwise pick the most equivalent calls, then the smallest margin, then the smallest prompt count."
+    "planning_cells": 9,
+    "planning_cells_at_target": 0,
+    "lift_for_the_margin_rule": 0.05,
+    "max_eligible_margin": 0.01,
+    "eligible_cells": 0,
+    "eligible": [],
+    "rule": "No margin and no held-out prompt count are proposed before pilot S1.3b. After the pilot, re-run this script with the measured seed SD and the measured mean lift. A margin is eligible only when its equivalence rate is at least 0.8 and the margin is at most one fifth of that lift. planning_cells_at_target and eligible_cells count those cells. This script does not adopt a margin."
   },
   "claim1": {
     "expected_lift": 0.05,
-    "n_prompts": 4000,
+    "expected_lift_note": "Planning assumption for 32 optimizer steps on the 1024-row training slice. Not a measured win-rate. No prompt count is proposed.",
     "seed_sd": 0.01,
-    "n_claim_holds": 9033,
-    "replicates": 10000,
-    "detectable_lift": 0.05,
-    "detectable_rule": "Smallest simulated lift whose claim-1 rate is at least 0.8 at the proposed prompt count and seed SD 0.01."
+    "by_prompt_count": [
+      {
+        "n_prompts": 1000,
+        "seed_sd": 0.01,
+        "detectable_lift": 0.08,
+        "n_claim_holds_at_expected_lift": 6744
+      },
+      {
+        "n_prompts": 2000,
+        "seed_sd": 0.01,
+        "detectable_lift": 0.05,
+        "n_claim_holds_at_expected_lift": 8186
+      },
+      {
+        "n_prompts": 4000,
+        "seed_sd": 0.01,
+        "detectable_lift": 0.05,
+        "n_claim_holds_at_expected_lift": 9033
+      }
+    ],
+    "detectable_rule": "Smallest simulated lift whose claim-1 rate is at least 0.8 at that prompt count and this seed SD. No prompt count is proposed."
   },
   "budget": {
     "steps_per_run": 32,
     "steps_total": 192,
     "runs": 6,
-    "minutes_per_run": 90,
-    "minutes_total_if_every_run_hits_the_stop": 540,
+    "schedule_note": "32 optimizer steps is one run: one trainer and one seed. 192 is the comparison schedule, 3 seeds times 2 trainers times 32. The schedule is not the cap.",
     "colab_l4_units_per_hour": 2.0,
     "colab_l4_units_per_hour_status": "unverified",
-    "units_per_run_at_the_stop": 3.0,
-    "units_total_if_every_run_hits_the_stop": 18.0
+    "total_units": 36.0,
+    "covers": "training, generation, and scoring",
+    "hours_at_the_assumed_rate": 18.0,
+    "training_units_in_the_36": 18.0,
+    "generation_and_scoring_units_in_the_36": 18.0,
+    "minutes_behind_the_training_half": 90,
+    "cap_note": "One cap of 36 Colab units covers training, generation, and scoring. At the unverified rate of 2.0 L4 units per hour, 36 units is 18 hours. Six runs of 90 minutes of training are 18 units and leave out generation and scoring. The other 18 units is the allowance for generation and scoring. The 90-minute figure sizes that split. It is not a separate stop."
   }
 }

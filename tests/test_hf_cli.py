@@ -206,7 +206,9 @@ def _assert_source(run: dict, space: dict[str, Path]) -> None:
     assert record["dataset_revision"] == FAKE_SHA
     assert record["dataset_split"] == "train"
     assert record["train_rows"] == 6
+    assert record["dev_rows"] == 0
     assert record["held_out_rows"] == 2
+    assert record["kept_rows"] == 8
     assert record["seed"] == SEED
     # Seed 7 reaches all ten rows: eight are kept, one is identical after
     # str.strip, and one is past max_seq_length 64.
@@ -221,7 +223,12 @@ def _assert_source(run: dict, space: dict[str, Path]) -> None:
         + record["identical"]
         + record["over_length"]
     )
-    assert record["rows_examined"] == drops + record["train_rows"] + record["held_out_rows"]
+    assert record["rows_examined"] == (
+        drops + record["train_rows"] + record["dev_rows"] + record["held_out_rows"]
+    )
+    assert (
+        record["kept_rows"] == record["train_rows"] + record["dev_rows"] + record["held_out_rows"]
+    )
     provenance = run["provenance"]
     assert set(provenance) == _PROVENANCE_KEYS
     assert provenance["device"] == "cpu"
