@@ -11,7 +11,7 @@ Which test reads which config field:
 - ``dataset_revision``: ``test_unpinned_revision_does_not_download``
 - ``dataset_split``: ``test_dataset_split_selects_the_official_files``
 - ``slice_size``: ``test_slice_size_is_the_train_length``
-- ``dev_size``: ``test_dev_size_is_a_disjoint_block_between_train_and_held_out``
+- ``dev_size``: ``test_dev_is_last_and_held_out_does_not_move`` and ``test_held_out_matches_for_dev_size_zero_and_one_thousand``
 - ``held_out_size``: ``test_held_out_size_is_the_held_out_length``
 - ``seed``: ``test_seed_changes_the_draw_and_leaves_global_rngs``
 - ``max_seq_length``: ``test_over_length_rows_are_dropped_without_truncation``
@@ -556,12 +556,13 @@ def test_slice_size_is_the_train_length() -> None:
     assert smaller.rows_examined == 4
 
 
-def test_dev_size_is_a_disjoint_block_between_train_and_held_out() -> None:
-    """Dev is the kept rows after train and before held-out.
+def test_dev_is_last_and_held_out_does_not_move() -> None:
+    """Dev is the kept rows after train and held-out.
 
-    Seed 0 of eight short rows keeps p4, p1, p5, p2, p0 first. A dev
-    block of 2 takes the old held-out, and the held-out set moves to the
-    next two kept rows. ``dev_size`` 0 leaves that old held-out in place.
+    Seed 0 of eight short rows keeps p4, p1, p5, p2, p0, p3, p7.
+    ``dev_size`` 0 pins train to p4, p1, p5 and held-out to p2, p0.
+    A dev block of 2 takes p3, p7 and leaves that train and held-out
+    in place.
     """
     tokenizer = _tokenizer()
     rows = [_pair(f"p{index}", "yes", "no") for index in range(8)]
@@ -575,9 +576,9 @@ def test_dev_size_is_a_disjoint_block_between_train_and_held_out() -> None:
     loaded = _load(rows, tokenizer, slice_size=3, dev_size=2, held_out_size=2, seed=0)
     again = _load(rows, tokenizer, slice_size=3, dev_size=2, held_out_size=2, seed=0)
     assert loaded.dev_size == 2
-    assert [row.prompt[0][1] for row in loaded.train] == ["p4", "p1", "p5"]
-    assert [row.prompt[0][1] for row in loaded.dev] == ["p2", "p0"]
-    assert [row.prompt[0][1] for row in loaded.held_out] == ["p3", "p7"]
+    assert loaded.train == baseline.train
+    assert loaded.held_out == baseline.held_out
+    assert [row.prompt[0][1] for row in loaded.dev] == ["p3", "p7"]
     assert again.train == loaded.train
     assert again.dev == loaded.dev
     assert again.held_out == loaded.held_out
@@ -588,7 +589,7 @@ def test_dev_size_is_a_disjoint_block_between_train_and_held_out() -> None:
     assert train.isdisjoint(held)
     assert dev.isdisjoint(held)
     assert len(train | dev | held) == 7
-    assert held != {"p2", "p0"}
+    assert held == {"p2", "p0"}
     assert loaded.rows_examined == 7
     assert loaded.rows_seen == 8
     record = dataset_run_record(loaded)
@@ -606,6 +607,38 @@ def test_dev_size_is_a_disjoint_block_between_train_and_held_out() -> None:
     assert "slice_size 3" in message
     assert "held_out_size 2" in message
     assert "is 9" in message
+
+
+def test_held_out_matches_for_dev_size_zero_and_one_thousand() -> None:
+    """Held-out rows do not depend on ``dev_size``.
+
+    ``dev_size`` 0 on the eight-row seed-0 fixture keeps train p4, p1,
+    p5 and held-out p2, p0. On a pool large enough for a dev split of
+    1000, that split and ``dev_size`` 0 share the train rows and the
+    held-out rows. Dev is disjoint from both.
+    """
+    tokenizer = _tokenizer()
+    pinned = [_pair(f"p{index}", "yes", "no") for index in range(8)]
+    existing = _load(pinned, tokenizer, slice_size=3, dev_size=0, held_out_size=2, seed=0)
+    assert [row.prompt[0][1] for row in existing.train] == ["p4", "p1", "p5"]
+    assert [row.prompt[0][1] for row in existing.held_out] == ["p2", "p0"]
+    assert existing.dev == ()
+
+    rows = [_pair(f"p{index}", "yes", "no") for index in range(1005)]
+    empty_dev = _load(rows, tokenizer, slice_size=3, dev_size=0, held_out_size=2, seed=0)
+    with_dev = _load(rows, tokenizer, slice_size=3, dev_size=1000, held_out_size=2, seed=0)
+    assert with_dev.train == empty_dev.train
+    assert with_dev.held_out == empty_dev.held_out
+    assert len(with_dev.dev) == 1000
+    assert empty_dev.dev == ()
+    train = {row.prompt[0][1] for row in with_dev.train}
+    held = {row.prompt[0][1] for row in with_dev.held_out}
+    dev = {row.prompt[0][1] for row in with_dev.dev}
+    assert train.isdisjoint(held)
+    assert train.isdisjoint(dev)
+    assert held.isdisjoint(dev)
+    assert empty_dev.rows_examined == 5
+    assert with_dev.rows_examined == 1005
 
 
 def test_held_out_size_is_the_held_out_length() -> None:

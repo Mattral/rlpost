@@ -1,9 +1,14 @@
 """Sensitivity table for a future DPO equivalence claim.
 
 The estimand is the paired win-rate difference, a stand-in for the
-length-controlled difference. Length control is not simulated. This
-script proposes no margin and no prompt count. After pilot S1.3b,
-re-run with the measured seed SD and the measured lift:
+length-controlled difference. A prompt contributes 1, 0.5, or 0.
+Ties and identical completions count 0.5, once. The identical-output
+rate is reported beside the win-rate and is not simulated. No tie
+rate has been measured, so the planning draw uses 0 and 1. The
+planning win-rate 0.55 is the mean under that convention. Length
+control is not simulated. This script proposes no margin and no
+prompt count. After pilot S1.3b, re-run with the measured seed SD
+and the measured lift:
 
     python scripts/s1_4_tost_power.py --seed-sd SEED_SD --lift LIFT
 
@@ -72,6 +77,18 @@ def interval_call(mean: float, sd: float, margin: float, t_crit: float) -> str:
     return "inside M, equivalence not shown"
 
 
+def win_rate(n_win: np.ndarray | int, n_tie: np.ndarray | int, n_prompts: int) -> np.ndarray:
+    """Win-rate with ties and identical completions counted at 0.5.
+
+    A strict win counts 1 and a strict loss counts 0. A tie counts 0.5.
+    An identical completion is a tie when the scorer is a function of
+    the text, so it counts 0.5 once and is not added again. The
+    denominator is every prompt. The identical-output rate is a separate
+    report and is not an input here.
+    """
+    return (n_win + 0.5 * n_tie) / n_prompts
+
+
 def _paired_differences(
     rng: np.random.Generator,
     n_prompts: int,
@@ -80,14 +97,20 @@ def _paired_differences(
 ) -> np.ndarray:
     """Seed-level paired differences, shape ``(replicates, n_seeds)``.
 
-    Each prompt contributes -1, 0, or +1. The discordance rate is the
-    probability of a non-zero contribution. At a true difference of 0 the
-    two non-zero directions are equally likely. An independent normal
-    shift with the given SD is then added to each seed.
+    Each side's contribution is 1, 0.5, or 0, and the paired value is
+    ours minus TRL. No tie rate has been measured, so the tie count on
+    each side is 0 and the difference is -1, 0, or +1. The discordance
+    rate is the probability of a non-zero contribution. At a true
+    difference of 0 the two non-zero directions are equally likely. An
+    independent normal shift with the given SD is then added to each
+    seed. A dummy tie draw is not taken: it would move later cells
+    without a measured rate.
     """
     n_discordant = rng.binomial(n_prompts, discordance, size=(REPLICATES, N_SEEDS))
     n_plus = rng.binomial(n_discordant, 0.5)
-    prompt_mean = (2 * n_plus - n_discordant) / n_prompts
+    # Tie count is 0 on both sides, so the signed count is n_plus minus
+    # the other discordant direction. One division keeps the old draw.
+    prompt_mean = win_rate(2 * n_plus - n_discordant, 0, n_prompts)
     shift = rng.normal(0.0, seed_sd, size=prompt_mean.shape)
     return prompt_mean + shift
 
@@ -115,9 +138,14 @@ def _claim1_holds(
     seed_sd: float,
     t_crit: float,
 ) -> int:
-    """Replicates where the three-seed 95% lower bound is above 0.5."""
+    """Replicates where the three-seed 95% lower bound is above 0.5.
+
+    The rate is ``win_rate`` with a tie count of 0. No tie rate has
+    been measured. The mean ``0.5 + lift`` is the planning win-rate
+    under the 0.5 convention, so lift 0.05 is the planning value 0.55.
+    """
     wins = rng.binomial(n_prompts, 0.5 + lift, size=(REPLICATES, N_SEEDS))
-    rates = wins / n_prompts + rng.normal(0.0, seed_sd, size=(REPLICATES, N_SEEDS))
+    rates = win_rate(wins, 0, n_prompts) + rng.normal(0.0, seed_sd, size=(REPLICATES, N_SEEDS))
     mean = rates.mean(axis=1)
     sd = rates.std(axis=1, ddof=1)
     lower = mean - t_crit * sd / np.sqrt(N_SEEDS)
@@ -325,9 +353,20 @@ def build_document(
             "rng": "numpy.random.default_rng",
             "rng_seed": RNG_SEED,
             "estimand": (
-                "Paired win-rate difference. Each prompt is -1, 0, or +1. "
-                "This stands in for the length-controlled difference. "
-                "The logistic length-control fit is not simulated."
+                "Paired win-rate difference. A prompt contributes 1, 0.5, "
+                "or 0. Ties and identical completions count 0.5, once. "
+                "No tie rate has been measured, so the planning draw uses "
+                "0 and 1 and the paired difference is -1, 0, or +1. This "
+                "stands in for the length-controlled difference. The "
+                "least-squares length-control fit is not simulated."
+            ),
+            "tie_convention": (
+                "Ties and identical completions count 0.5 in the win-rate, "
+                "once. The denominator is every prompt. The identical-output "
+                "rate is reported beside the win-rate and is not a TOST input. "
+                "No tie rate has been measured, so the planning draw uses "
+                "contributions of 0 and 1. The planning win-rate 0.55 is the "
+                "mean under this convention."
             ),
             "t_critical_df2_tost": t_tost,
             "t_critical_df2_claim1": t_claim1,
@@ -344,7 +383,10 @@ def build_document(
             "expected_dpo_win_rate": 0.5 + EXPECTED_LIFT,
             "expected_dpo_note": (
                 "Planning assumption for 32 optimizer steps on the 1024-row "
-                "training slice. Not a measured win-rate. No prompt count "
+                "training slice. The planning win-rate 0.55 is the mean "
+                "under the convention that ties and identical completions "
+                "count 0.5. No tie rate has been measured, so the draw "
+                "uses 0 and 1. Not a measured win-rate. No prompt count "
                 "is proposed."
             ),
             "colab_l4_units_per_hour": COLAB_UNITS_PER_HOUR,

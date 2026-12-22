@@ -299,9 +299,11 @@ class DatasetConfig(BaseConfig):
     ``dataset_revision`` is a 40-character commit SHA. The loader rejects
     any other string, including ``main``. ``slice_size``, ``dev_size``,
     and ``held_out_size`` are the seeded train slice, the dev split, and
-    the disjoint held-out set. ``dev_size`` defaults to 0, which leaves
-    the dev split empty and keeps the held-out set immediately after the
-    train slice. ``max_seq_length`` is the templated length above which a
+    the disjoint held-out set. Kept rows are train, then held-out, then
+    dev. ``dev_size`` defaults to 0, which leaves the dev split empty and
+    keeps the held-out set immediately after the train slice. A non-zero
+    ``dev_size`` does not move the train slice or the held-out set.
+    ``max_seq_length`` is the templated length above which a
     row is dropped. It is not a truncation length.
     ``preprocessing_num_workers`` is ``num_proc`` on the Hub load. ``0``
     leaves that argument unset.
@@ -313,7 +315,7 @@ class DatasetConfig(BaseConfig):
             from this split. It is not a second Hub split.
         slice_size: How many kept rows go in the train slice.
         dev_size: How many kept rows go in the dev split, after the train
-            slice and before the held-out set. 0 leaves that split empty.
+            slice and the held-out set. 0 leaves that split empty.
         held_out_size: How many other kept rows go in the held-out set.
         batch_size: Batch size for training.
         max_seq_length: Drop a row whose templated prompt or completion
@@ -354,8 +356,8 @@ class DatasetConfig(BaseConfig):
         ge=0,
         description=(
             "Kept rows in the seeded dev split. Placed after the train "
-            "slice and before the held-out set. 0 leaves the split empty, "
-            "so the held-out set stays the next kept rows after train."
+            "slice and the held-out set. 0 leaves the split empty, so "
+            "the held-out set stays the next kept rows after train."
         ),
     )
     held_out_size: int = Field(

@@ -9,6 +9,7 @@ from scripts.s1_4_tost_power import (
     dumps,
     interval_call,
     t_quantile_df2,
+    win_rate,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +32,13 @@ def test_a_ci_wider_than_the_margin_is_not_equivalence() -> None:
     sd = 0.02 * (3.0**0.5) / critical
     assert interval_call(0.04, sd, 0.05, critical) == "inside M, equivalence not shown"
     assert interval_call(0.2, 0.1, 0.05, critical) == "fails, inconclusive (underpowered)"
+
+
+def test_ties_and_identical_completions_count_half() -> None:
+    """A tie or an identical completion contributes 0.5, once."""
+    assert win_rate(0, 4, 4) == 0.5
+    assert win_rate(2, 2, 4) == 0.75
+    assert win_rate(4, 0, 4) == 1.0
 
 
 def test_results_file_matches_the_script() -> None:
@@ -76,6 +84,11 @@ def test_results_file_matches_the_script() -> None:
         if item["lift"] == 0.03 and item["n_prompts"] == 4000 and item["seed_sd"] == 0.01
     )
     assert small_lift["n_claim_holds"] == 5790
+    assumptions = document["assumptions"]
+    assert assumptions["expected_dpo_win_rate"] == 0.55
+    assert "0.5" in assumptions["tie_convention"]
+    assert "identical" in assumptions["tie_convention"]
+    assert "0.55" in assumptions["expected_dpo_note"]
     budget = document["budget"]
     assert budget["colab_l4_units_per_hour_status"] == "unverified"
     assert budget["total_units"] == 36.0

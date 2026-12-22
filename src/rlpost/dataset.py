@@ -5,12 +5,14 @@ dataset API ``sha``, looked up 2026-12-10). Each cell is one transcript
 shaped ``\\n\\nHuman: ... \\n\\nAssistant: ...``. This module parses those
 strings. It does not use a conversational copy from the Hub.
 
-The train slice, the dev split, and the held-out set are three disjoint
+The train slice, the held-out set, and the dev split are three disjoint
 draws from the one Hub split named by ``dataset_split``. The held-out
 set is not the published ``test`` split. Passing ``dataset_split="test"``
-loads that split and then draws all three from it. ``dev_size`` defaults
+loads that split and then draws all three from it. Kept rows are taken
+in that order: train, then held-out, then dev. ``dev_size`` defaults
 to 0. With that default the dev split is empty and the held-out set is
-the next kept rows after the train slice.
+the next kept rows after the train slice. A non-zero ``dev_size`` is
+carved after the held-out set and does not move those rows.
 
 ``harmless-base``, ``helpful-base``, ``helpful-online``, and
 ``helpful-rejection-sampled`` are the preference files. ``red-team-attempts``
@@ -23,7 +25,7 @@ same text after ``str.strip``, or when the chat template makes the
 prompt or either completion longer than ``max_seq_length``. A row is only one of those
 counts. Drop counts cover the examined rows only. ``load_preferences``
 shuffles every index with ``random.Random(seed)`` and then parses in
-that order until the train slice, the dev split, and the held-out set
+that order until the train slice, the held-out set, and the dev split
 are full.
 Rows after that point are not parsed and are not tokenized. Dropped
 rows are not truncated: ``collate_chat_completions`` still slices to
@@ -323,10 +325,11 @@ def load_preferences(
     ``rows_examined`` is how many rows were parsed. The shuffle does not
     reseed the global Python, NumPy, or torch generators, and it does
     not sort the draw. The first ``slice_size`` kept rows are the train
-    slice. The next ``dev_size`` kept rows are the dev split. The next
-    ``held_out_size`` kept rows are the held-out set. ``dev_size`` 0
+    slice. The next ``held_out_size`` kept rows are the held-out set.
+    The next ``dev_size`` kept rows are the dev split. ``dev_size`` 0
     leaves the dev split empty, and the held-out set is then the next
-    kept rows after the train slice.
+    kept rows after the train slice. A non-zero ``dev_size`` does not
+    move the train slice or the held-out set.
 
     Args:
         config: Reads ``seed`` and the dataset fields named on
@@ -399,8 +402,8 @@ def load_preferences(
         )
 
     train = tuple(kept[:slice_size])
-    dev = tuple(kept[slice_size : slice_size + dev_size])
-    held = tuple(kept[slice_size + dev_size : slice_size + dev_size + held_out_size])
+    held = tuple(kept[slice_size : slice_size + held_out_size])
+    dev = tuple(kept[slice_size + held_out_size : slice_size + held_out_size + dev_size])
     return LoadedPreferences(
         dataset_name=config.dataset.dataset_name,
         dataset_revision=revision,

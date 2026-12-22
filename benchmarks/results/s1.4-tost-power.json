@@ -29,7 +29,8 @@
     "replicates": 10000,
     "rng": "numpy.random.default_rng",
     "rng_seed": 20261222,
-    "estimand": "Paired win-rate difference. Each prompt is -1, 0, or +1. This stands in for the length-controlled difference. The logistic length-control fit is not simulated.",
+    "estimand": "Paired win-rate difference. A prompt contributes 1, 0.5, or 0. Ties and identical completions count 0.5, once. No tie rate has been measured, so the planning draw uses 0 and 1 and the paired difference is -1, 0, or +1. This stands in for the length-controlled difference. The least-squares length-control fit is not simulated.",
+    "tie_convention": "Ties and identical completions count 0.5 in the win-rate, once. The denominator is every prompt. The identical-output rate is reported beside the win-rate and is not a TOST input. No tie rate has been measured, so the planning draw uses contributions of 0 and 1. The planning win-rate 0.55 is the mean under this convention.",
     "t_critical_df2_tost": 2.919985580353724,
     "t_critical_df2_claim1": 4.302652729749464,
     "equivalence_rule": "The match interval is the df=2 Student-t 90% interval, which is TOST at alpha 0.05. Equivalence requires that interval inside [-M, M] and its width at most M. A wider interval is inconclusive (underpowered), not equivalent.",
@@ -38,7 +39,7 @@
     "target_power": 0.8,
     "expected_dpo_lift": 0.05,
     "expected_dpo_win_rate": 0.55,
-    "expected_dpo_note": "Planning assumption for 32 optimizer steps on the 1024-row training slice. Not a measured win-rate. No prompt count is proposed.",
+    "expected_dpo_note": "Planning assumption for 32 optimizer steps on the 1024-row training slice. The planning win-rate 0.55 is the mean under the convention that ties and identical completions count 0.5. No tie rate has been measured, so the draw uses 0 and 1. Not a measured win-rate. No prompt count is proposed.",
     "colab_l4_units_per_hour": 2.0,
     "colab_l4_units_per_hour_status": "unverified",
     "colab_note": "Google does not publish an L4 compute-unit rate, and this repository has not read a Colab balance. 2.0 units per hour is an assumption. The cap that uses this rate is budget.total_units, and it covers training, generation, and scoring."

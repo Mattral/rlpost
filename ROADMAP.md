@@ -2366,6 +2366,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) that run the
   same config.
 - A plotting script that reads JSON only.
+- Before the registered run, a CPU CI test shows our scalar DPO loss against TRL 1.17.1 over 32 steps on `tiny_lm` in fp32, with identical batches and matching optimizer settings (AdamW eps, weight decay, no warmup, same `max_grad_norm`). The tolerance is derived from that measurement. The 1e-4 stays `PROPOSED, owner approves` until then.
 - Notes:
   - 2026-11-04: DPO `train_step` was one pair, shape `[1, T]`. Batched
     collation had to land before this harness.
@@ -2398,6 +2399,13 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     path's greedy tokens. Greedy on the rollout path is argmax of
     the next-token logits, with temperature scaling and nucleus
     sampling off. The test is part of this harness.
+  - 2026-12-22. Before the registered run, a CPU CI test must show
+    our scalar DPO loss against TRL 1.17.1 over 32 steps on `tiny_lm`
+    in fp32. The batches are identical. The optimizer settings match:
+    AdamW eps, weight decay, no warmup, and the same `max_grad_norm`.
+    The claim-2 tolerance is derived from that measurement. The 1e-4
+    in `docs/PREREGISTRATION.md` stays `PROPOSED, owner approves`
+    until then. The test is part of this harness. It is not in this PR.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -2406,12 +2414,12 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 
 ### [ ] S1.3b Pilot: our DPO, dev split
 - Our DPO only. Three seeds. 32 optimizer steps. No TRL run.
-- Scored on a dev split disjoint from the 1024-row training slice and from the final held-out.
-- `DatasetConfig.dev_size` is the seeded carve. Default 0, so a config that omits it keeps the current train-then-held-out draw. The CPU test is `tests/test_dataset.py`.
+- Scored on a dev split. The loader places train, then held-out, then dev, so the held-out rows do not depend on `dev_size`. Dev is disjoint from the 1024-row training slice and from the final held-out.
+- `DatasetConfig.dev_size` is the seeded carve. Default 0, so a config that omits it keeps the same train and held-out rows. The CPU test is `tests/test_dataset.py`.
 - Measures the identical-output rate, the lift, the seed SD, wall-clock, and units per hour.
 - After the pilot, re-run `python scripts/s1_4_tost_power.py` with the measured seed SD and the measured lift. The owner then freezes `docs/PREREGISTRATION.md`, before S1.4.
 - Notes:
-  - 2026-12-22. The field, the carve, and the CPU test are in this PR. The pilot has not been run. `dev_size` 1000 is `PROPOSED, owner approves` in `docs/PREREGISTRATION.md`. The preregistration stays a draft.
+  - 2026-12-22. The field, the dev-last carve, and the CPU test are in this PR. The pilot has not been run. `dev_size` 1000 is `PROPOSED, owner approves` in `docs/PREREGISTRATION.md`. The preregistration stays a draft. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves` until the S1.2 CPU test on `tiny_lm` measures our scalar DPO loss against TRL 1.17.1.
 
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
