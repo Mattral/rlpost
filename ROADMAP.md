@@ -2317,8 +2317,8 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     exact two-sided test on the discordant pairs: GRM correct and
     Skywork wrong on 39, GRM wrong and Skywork correct on 29, 68
     discordant, p = 0.2749903961710005. Preference agreement is
-    188/256 = 0.734375. With 0 ties, that is the same event as
-    agreeing on the HH label.
+    188/256 = 0.734375. That is the two scorers preferring the same
+    completion.
   - 2026-12-22. Primary scorer is GRM-gemma2-2B at the SHA above.
     Secondary is Skywork Qwen3-0.6B at the SHA above. The GRM card
     says Apache-2.0. The weights are a Gemma 2 finetune.
@@ -2353,6 +2353,11 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     a separately trained SFT. Numeric thresholds in that file are
     marked `PROPOSED, owner approves`. This item stays `[~]` until the
     owner approves those lines. No GPU run has started.
+  - 2026-12-22. `scripts/s1_1_rm_heldout.py` writes the pair bits and
+    rebuilds `benchmarks/results/s1.1-rm-heldout.json`. Every field is
+    `recomputed` or `carried over from the step-A session log (not
+    reproducible from the repo)`. Carried-over fields are quoted only
+    in these notes.
 
 ### [ ] S1.2 Benchmark harness
 - Config-driven runner that writes one JSON per run to `benchmarks/results/`: git SHA and dirty flag,
@@ -2403,9 +2408,11 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-22. TRL 1.17.1, the pin in `pyproject.toml`, has no
     `PPOTrainer`. The installed package exports `RLOOTrainer`. The
     title of this item is unchanged. The owner has not picked a
-    baseline. The three options are in `docs/PREREGISTRATION.md`: TRL
-    `RLOOTrainer` at 1.17.1, an older pinned TRL that still ships
-    `PPOTrainer`, or no TRL baseline.
+    baseline. `docs/PREREGISTRATION.md` lists the options. The
+    recommended one, not adopted, is no TRL baseline for PPO and a
+    revisit with GRPO in Stage 2. The others are TRL `RLOOTrainer` at
+    1.17.1, an older pin that still ships `PPOTrainer`, and no TRL
+    baseline with no Stage 2 follow-up.
 
 ### [ ] S1.6 Results write-up
 - README results section generated from the stored JSON, with full scope stated.
