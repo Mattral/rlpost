@@ -2404,7 +2404,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     (evaluation generation), and S1.2c (the harness). This heading is
     not the work list anymore.
 
-### [~] S1.2a CPU loss-trajectory parity
+### [x] S1.2a CPU loss-trajectory parity
 - Branch: `test/S1.2a-dpo-loss-trajectory`.
 - Ours against TRL 1.17.1 DPO over 32 steps on `tiny_lm` in fp32. This is claim 2's mechanical check.
 - The same batches, in the same order, go through our DPO step and through TRL 1.17.1's loss. Each side uses AdamW with the same learning rate, betas, eps, weight decay, and `max_grad_norm`, no warmup, and a constant learning rate, in fp32.
@@ -2412,6 +2412,29 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - The tolerance comes from that measurement. `1e-4` in `docs/PREREGISTRATION.md` stays `PROPOSED, owner approves`.
 - Notes:
   - 2026-12-22. Started. The 32-step measurement is not in the split commit.
+  - 2026-12-23. Measured on CPU. Python 3.12.3, torch 2.15.0+cpu,
+    transformers 5.22.0, trl 1.17.1. `tiny_causal_lm` seed 0, fp32,
+    learning rate 2e-5, AdamW betas (0.9, 0.999), eps 1e-8, weight
+    decay 0.01, `max_grad_norm` 1.0, beta 0.1, batch 4, 32 steps.
+    Eight local rows, unequal chosen and rejected lengths, the
+    word-level tokenizer in `tests/hf_fixtures.py`. TRL's collator
+    applies the chat template. Nothing is downloaded.
+    Level 1 and level 2: max absolute loss gap
+    1.1920928955078125e-07, max relative loss gap
+    1.74692994531410490906e-07, max parameter gap after step 32
+    9.31322574615478515625e-09. The absolute maximum is the same in
+    steps 0-15 and in steps 16-31. Step 0 and step 31 match. The gap
+    does not grow with the step count. The test proposes 1e-6 on the
+    absolute loss, the relative loss, and the parameter gap, above
+    those maxima. The 1e-4 line stays `PROPOSED, owner approves`.
+    AdamW eps 1e-4 on the TRL side of level 1 leaves step 0 matched
+    and then the loss gap is 6.12318515777587890625e-04 and the
+    parameter gap is 6.75992108881473541260e-04. That loss gap is
+    larger in the second half than in the first. Weight decay 0
+    instead of 0.01 moves the scalar loss by
+    3.5762786865234375e-07, under 1e-6, so the failure check uses
+    eps. The test is `tests/test_s1_2a_dpo_trajectory.py`. It is not
+    marked slow. `src/` was not changed.
 
 ### [ ] S1.2b Evaluation generation
 - Held-out completions use Hugging Face `generate` with the KV cache on (`use_cache` true). `generate_rollout` still forwards the whole prefix at every new token.
@@ -2440,6 +2463,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - After the pilot, re-run `python scripts/s1_4_tost_power.py` with the measured seed SD and the measured lift. The owner then freezes `docs/PREREGISTRATION.md`, before S1.4.
 - Notes:
   - 2026-12-22. The field, the dev-last carve, and the CPU test are in this PR. The pilot has not been run. `dev_size` 1000 is `PROPOSED, owner approves` in `docs/PREREGISTRATION.md`. The preregistration stays a draft. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves` until the S1.2 CPU test on `tiny_lm` measures our scalar DPO loss against TRL 1.17.1.
+  - 2026-12-23. S1.2a measured that trajectory. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves`. The pilot has not been run.
 
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
@@ -2566,4 +2590,5 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-20 · S0.11e-c1 · W&B removed: `log_to_wandb`, the wandb import, `wandb.log`, and `wandb.define_metric` are gone. A YAML that sets `log_to_wandb` raises. 300 passed. · f609644
 - 2026-12-21 · S0.10 · `train-sft`, `train-reward`, and `run-dpo` take `--device` (`cpu` or `cuda`). A CPU batch going to CUDA is pinned. Adam moments follow the parameter on load. `run-ppo` has no `--device`. P2000 fp32 smoke on the local tiny model: 20 SFT steps, a 5-step resume, 20 reward steps, and 20 DPO steps. PPO was not run. Smoke test, not a benchmark. 315 passed. · fec6c1b
 - 2026-12-21 · S0.10 · The torch floor is `torch>=2.14` after one `pytest -q` on `2.14.1+cu126` (315 passed, 0 failed). CI stays on `torch==2.15.0+cpu`. An SFT forward records the batch device and fails when that device stays CPU. 316 passed. · d6ada6c
-- 2026-12-22 · S1.2 · Split into S1.2a (CPU loss-trajectory parity), S1.2b (evaluation generation), and S1.2c (the harness). S1.2a is in progress. · test/S1.2a-dpo-loss-trajectory
+- 2026-12-22 · S1.2 · Split into S1.2a (CPU loss-trajectory parity), S1.2b (evaluation generation), and S1.2c (the harness). · 38a0cfc
+- 2026-12-23 · S1.2a · 32-step tiny_lm loss trajectory matches TRL 1.17.1. The gap does not grow. 1e-6 is the proposed margin. 1e-4 stays proposed. 331 passed. · fe4690e
