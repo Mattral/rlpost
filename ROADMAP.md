@@ -2714,3 +2714,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-23 · S1.2a · 32-step tiny_lm loss trajectory matches TRL 1.17.1. The gap does not grow. 1e-6 is the proposed margin. 1e-4 stays proposed. 331 passed. · fe4690e
 - 2026-12-23 · S1.2a · Level 2 is the same trajectory as level 1. global_step is 32. eps and max_grad_norm move the loss past 1e-6 on both levels. weight decay 0 does not, so the matched run asserts the optimizer fields. The tiny_lm result is algorithm equivalence. The 1e-4 line waits on the Qwen L4 measurement. 336 passed. · 1d22644
 - 2026-12-23 · S1.2c · Split into S1.2c-1 (gather_logprobs memory), S1.2c-2 (gradient accumulation), and S1.2c-3 (the harness). Each is its own PR. · 59b16d7
+- 2026-12-23 · S1.2b · Greedy generate matches the uncached rollout argmax on tiny_lm. The attention mask is explicit. bf16 is not measured. 343 passed. · ad1476c
