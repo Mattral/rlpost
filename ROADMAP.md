@@ -2517,6 +2517,34 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     This result is fp32 only. The test file is not marked slow.
     `.venv`, Python 3.12.3: 343 passed, 6 deselected, 146.80s.
     Ruff check and ruff format check passed.
+  - 2026-12-23. Decoding kwargs are passed on every call. Hugging Face
+    fills an unset field from `model.generation_config` before it
+    applies kwargs. The call passes `do_sample` false,
+    `repetition_penalty` 1.0, `temperature` 1.0, `top_p` 1.0,
+    `top_k` null, `num_beams` 1, `use_cache` true, `max_new_tokens`,
+    and the caller pad and eos ids. The function returns that dict
+    with the rows. It does not write `run.json`.
+    A `tiny_lm` whose `generation_config` sets `repetition_penalty`
+    1.3, `do_sample` true, `temperature` 0.7, `top_p` 0.8, and
+    `top_k` 20 still matches the rollout argmax. The same prompts,
+    generated without those kwargs at torch seed 0, do not. Leaving
+    `repetition_penalty` 1.3 in force and passing `do_sample` false
+    changes the third row from `(35, 124, 18, 32, 53, 109)` to
+    `(35, 124, 70, 62, 92, 18)`. Temperature, top-p, and top-k apply
+    only when sampling is on. The repetition penalty applies to
+    greedy as well.
+    Each row carries `ended_with_eos` or
+    `truncated_at_max_new_tokens`. The last kept token decides. EOS
+    on the final allowed step is `ended_with_eos`.
+    The L4 pilot must compare cached and uncached greedy tokens in
+    bf16 and report the mismatch rate. Before that pilot, open
+    `generation_config.json` for `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775` and record its values.
+    The pre-registration must define how truncated rows are scored.
+    `docs/PREREGISTRATION.md` is not edited here. It stays a draft.
+    The pilot has not been run.
+    `.venv`, Python 3.12.3: 346 passed, 6 deselected, 153.45s.
+    Ruff check and ruff format check passed.
 
 ### [-] S1.2c Harness
 - Split on 2026-12-23 into S1.2c-1, S1.2c-2, and S1.2c-3. Each is its own PR. The work list is those three items. The notes stay here.
@@ -2584,6 +2612,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-23. S1.2a measured that trajectory. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves`. The pilot has not been run.
   - 2026-12-23. The CPU `tiny_lm` result shows algorithm equivalence only. The ours-vs-TRL scalar-loss gap must also be measured on Qwen2.5-0.5B on the L4, same batches, fp32, 32 steps. The 1e-4 tolerance comes from that measurement. It stays `PROPOSED, owner approves`. The pilot has not been run.
   - 2026-12-23. S1.2b greedy generation is measured on CPU in fp32 only. bf16 generation on the L4 is not measured. The pilot records it. The pilot has not been run.
+  - 2026-12-23. The pilot compares cached and uncached greedy tokens in bf16 and reports the mismatch rate. Before the pilot, open `generation_config.json` on the pinned Qwen revision `7ae557604adf67be50417f59c2c2f167def9a775` and record its values. The pre-registration must define how truncated rows are scored. `docs/PREREGISTRATION.md` is not edited here. It stays a draft. The pilot has not been run.
 
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
@@ -2715,3 +2744,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-23 · S1.2a · Level 2 is the same trajectory as level 1. global_step is 32. eps and max_grad_norm move the loss past 1e-6 on both levels. weight decay 0 does not, so the matched run asserts the optimizer fields. The tiny_lm result is algorithm equivalence. The 1e-4 line waits on the Qwen L4 measurement. 336 passed. · 1d22644
 - 2026-12-23 · S1.2c · Split into S1.2c-1 (gather_logprobs memory), S1.2c-2 (gradient accumulation), and S1.2c-3 (the harness). Each is its own PR. · 59b16d7
 - 2026-12-23 · S1.2b · Greedy generate matches the uncached rollout argmax on tiny_lm. The attention mask is explicit. bf16 is not measured. 343 passed. · ad1476c
+- 2026-12-23 · S1.2b · Decoding settings are passed on every call and do not follow the checkpoint generation_config. Each row is ended_with_eos or truncated_at_max_new_tokens. 346 passed. · 91f43de
