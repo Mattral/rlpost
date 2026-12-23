@@ -22,7 +22,7 @@ Resuming from a checkpoint matches the uninterrupted run: losses and metrics wit
 
 ## What is not done
 
-No training benchmark has been run. The open harness is [S1.2c](ROADMAP.md#s12c-harness).
+No training benchmark has been run. The open harness is [S1.2c-3](ROADMAP.md#s12c-3-harness).
 
 `run-ppo` does not take a model id or a dataset. That wiring is [S0.11e-c2](ROADMAP.md#s011e-c2-wire-the-loaders-into-ppo).
 

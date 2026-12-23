@@ -641,6 +641,7 @@ here is a result. S0.6f is optional and does not change the order of S0.6b–e.
     was 0.0173. That figure stays the S0.6a result. S0.6f records a new bf16
     tolerance for the logsumexp gather, and the peak-memory difference against
     this gather. Those two numbers are not measured yet.
+  - 2026-12-23. The implementation is S1.2c-1. This item stays open. Not started.
 
 ### [x] S0.7 Classic RLHF edge-case tests
 Cover:
@@ -2403,6 +2404,8 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-22. Split into S1.2a (CPU loss-trajectory parity), S1.2b
     (evaluation generation), and S1.2c (the harness). This heading is
     not the work list anymore.
+  - 2026-12-23. S1.2c is split into S1.2c-1, S1.2c-2, and S1.2c-3.
+    Each is its own PR.
 
 ### [x] S1.2a CPU loss-trajectory parity
 - Branch: `test/S1.2a-dpo-loss-trajectory`.
@@ -2465,20 +2468,19 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     margin. This is algorithm equivalence on `tiny_lm`. It is not the
     Qwen measurement named under S1.3b.
 
-### [ ] S1.2b Evaluation generation
+### [~] S1.2b Evaluation generation
+- Branch: `feat/S1.2b-eval-generation`.
 - Held-out completions use Hugging Face `generate` with the KV cache on (`use_cache` true). `generate_rollout` still forwards the whole prefix at every new token.
 - A test on `tiny_lm` must show the greedy token ids from that `generate` call match the rollout path's greedy tokens. Greedy on the rollout path is argmax of the next-token logits, with temperature scaling and nucleus sampling off.
 - Notes:
   - 2026-12-22. Moved out of S1.2. Not implemented.
+  - 2026-12-23. Started. The generation function is not in the split commit.
 
-### [ ] S1.2c Harness
-- One run config trains our DPO or TRL's DPO on the same model SHA, the same dataset slice, and the same seed.
-- One JSON per run under `benchmarks/results/`: git SHA and dirty flag, package versions, GPU, dtype, model ids, data slice, seeds, full config, per-step and final metrics.
-- With `--device cuda`, the run fails when `provenance.device` is not `cuda`.
-- Resumable. A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) run the same config. A plotting script reads JSON only.
+### [-] S1.2c Harness
+- Split on 2026-12-23 into S1.2c-1, S1.2c-2, and S1.2c-3. Each is its own PR. The work list is those three items. The notes stay here.
 - Notes:
   - 2026-12-22. Moved out of S1.2. Not implemented. The earlier harness notes stay on S1.2.
-  - 2026-12-23. Prerequisites, not implemented.
+  - 2026-12-23. Prerequisites, not implemented. The text below is the record of that day. The work list is S1.2c-1, S1.2c-2, and S1.2c-3.
     (a) Micro-batching with `gradient_accumulation_steps`. The field
     is explicit and validated, with code and a test, plus a parity
     test against TRL's loss normalisation under accumulation. There
@@ -2498,6 +2500,31 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     overrides TRL's sampler with `SequentialSampler`.
     `train_sampling_strategy` stays `"random"` and is not what orders
     the rows.
+
+### [ ] S1.2c-1 gather_logprobs memory fix
+- Depends on: S0.6a. This is the S0.6f work. Its own PR. Not this branch.
+- Inside `gather_logprobs`, upcast the shifted logits to fp32 and return `gathered_logit - logsumexp` over the vocabulary. Do not materialize the `[B, T-1, V]` log-probability tensor.
+- Re-measure the bf16 tolerance against the fp32 gather, and record the peak memory difference on the tiny model (2 layers, hidden 32, vocab 128).
+- Notes:
+  - 2026-12-23. Not implemented. `gather_logprobs` still calls `F.log_softmax` on the shifted logits and gathers, which builds `[B, T-1, V]`. For 64 sequences, 512 tokens, and vocab 151936, fp32, the `[B, T, V]` logits are 19914555392 bytes, which is 18.546875 GiB and 19.914555392 GB. The shifted tensor is 19875659776 bytes. That is the product of those dimensions and 4 bytes per element. The tensor was not allocated. The ~20 GB figure is that product, rounded. The live peak is still unmeasured, including the tiny-model peak in the S0.6f notes.
+
+### [ ] S1.2c-2 gradient accumulation
+- Depends on: S1.2a. Its own PR. Not this branch.
+- `gradient_accumulation_steps` is an explicit validated field, with the training code that reads it and a test. There is no such field in `src/` today. S1.2a uses accumulation 1, where Trainer's division and `Accelerator.backward`'s division are both by 1.
+- Parity against TRL 1.17.1's loss scaling at accumulation 2 and accumulation 4. Equal-size micro-batches and ragged micro-batches. The gaps are measured on those runs. They are not assumed from the accumulation-1 result.
+- Extend `tests/test_s1_2a_dpo_trajectory.py` with two more matched runs, both sides on the same setting. (a) `max_grad_norm` binds: the clip is below the measured gradient norm of that run. (b) A higher learning rate, where the loss moves substantially across the steps. S1.2a's learning rate is 2e-5. At that rate the step-0 loss is 6.93147182464599609375e-01 and the step-31 loss is 6.83543384075164794922e-01.
+- Notes:
+  - 2026-12-23. Not implemented. On the S1.2a matched run, `max_grad_norm` 1.0 is the clip and the failure check uses 1e-3, which moves the loss. A matched run where the clip is below the measured gradient norm is still open. The higher learning rate is still open. Accumulation above 1 is still open.
+
+### [ ] S1.2c-3 Harness
+- Depends on: S1.2a, S1.2b, S1.2c-1, and S1.2c-2. Its own PR. Not this branch.
+- One run config trains our DPO or TRL's DPO on the same model SHA, the same dataset slice, and the same seed.
+- One JSON per run under `benchmarks/results/`: git SHA and dirty flag, package versions, GPU, dtype, model ids, data slice, seeds, full config, per-step and final metrics.
+- With `--device cuda`, the run fails when `provenance.device` is not `cuda`.
+- Resumable. A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) run the same config. A plotting script reads JSON only.
+- Both trainers use one data order. S1.2a overrides TRL's sampler with `SequentialSampler`. `train_sampling_strategy` stays `"random"` and is not what orders the rows.
+- Notes:
+  - 2026-12-23. Moved out of S1.2c. Not implemented. The earlier harness notes stay on S1.2.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -2643,3 +2670,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-22 · S1.2 · Split into S1.2a (CPU loss-trajectory parity), S1.2b (evaluation generation), and S1.2c (the harness). · 38a0cfc
 - 2026-12-23 · S1.2a · 32-step tiny_lm loss trajectory matches TRL 1.17.1. The gap does not grow. 1e-6 is the proposed margin. 1e-4 stays proposed. 331 passed. · fe4690e
 - 2026-12-23 · S1.2a · Level 2 is the same trajectory as level 1. global_step is 32. eps and max_grad_norm move the loss past 1e-6 on both levels. weight decay 0 does not, so the matched run asserts the optimizer fields. The tiny_lm result is algorithm equivalence. The 1e-4 line waits on the Qwen L4 measurement. 336 passed. · 1d22644
+- 2026-12-23 · S1.2c · Split into S1.2c-1 (gather_logprobs memory), S1.2c-2 (gradient accumulation), and S1.2c-3 (the harness). Each is its own PR.
