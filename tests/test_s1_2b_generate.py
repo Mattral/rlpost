@@ -11,6 +11,7 @@ tolerance.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -183,7 +184,7 @@ def test_greedy_tokens_match_the_uncached_rollout_with_early_eos() -> None:
     try:
         assert policy.training is False
         policy.train()
-        completions = generate_completions(
+        completions, _settings = generate_completions(
             policy,
             _TextTokenizer(),
             prompt_ids=rows,
@@ -208,7 +209,7 @@ def test_greedy_tokens_match_the_uncached_rollout_with_early_eos() -> None:
     assert all(item.text == _TextTokenizer().decode(item.token_ids) for item in completions)
     # The same prompts with no forced EOS, eight steps. Tokens still match.
     plain = tiny_causal_lm(0).eval()
-    free = generate_completions(
+    free, _settings = generate_completions(
         plain,
         _TextTokenizer(),
         prompt_ids=rows,
@@ -256,7 +257,7 @@ def test_tokens_after_eos_are_padding_and_are_dropped() -> None:
             max_new_tokens=6,
             repetition_penalty=1.0,
         )
-        completions = generate_completions(
+        completions, _settings = generate_completions(
             policy,
             _TextTokenizer(),
             prompt_ids=rows,
@@ -286,7 +287,7 @@ def test_one_prompt_matches_the_same_prompt_inside_a_differently_padded_batch() 
     alone = [[4, 5, 6]]
     batched = [[4, 5, 6], [12, 13, 14, 15, 16, 17], [9]]
     tokenizer = _TextTokenizer()
-    solo = generate_completions(
+    solo, _settings = generate_completions(
         policy,
         tokenizer,
         prompt_ids=alone,
@@ -294,7 +295,7 @@ def test_one_prompt_matches_the_same_prompt_inside_a_differently_padded_batch() 
         pad_token_id=PAD,
         eos_token_id=EOS,
     )
-    group = generate_completions(
+    group, _settings = generate_completions(
         policy,
         tokenizer,
         prompt_ids=batched,
@@ -330,7 +331,7 @@ def test_omitting_the_attention_mask_changes_the_tokens() -> None:
     policy.generate = generate
     policy.generation_config.pad_token_id = 4
     policy.generation_config.eos_token_id = 1
-    completions = generate_completions(
+    completions, _settings = generate_completions(
         policy,
         _TextTokenizer(),
         prompt_ids=rows,
@@ -362,6 +363,138 @@ def test_omitting_the_attention_mask_changes_the_tokens() -> None:
     assert [item.token_ids for item in completions] != bare_new
 
 
+def test_checkpoint_generation_config_does_not_change_greedy_tokens() -> None:
+    """A checkpoint that samples must not move the greedy tokens.
+
+    ``generation_config`` sets repetition penalty 1.3, sampling on,
+    temperature 0.7, top-p 0.8, and top-k 20. ``generate_completions``
+    passes its own decoding settings. The tokens match the rollout
+    argmax, and the returned dict is those settings.
+
+    ``generate`` without those settings honours the config. Seed 0 on
+    this model does not match the argmax path. Removing the settings
+    from ``generate_completions`` makes the argmax equality fail.
+    """
+    policy = tiny_causal_lm(0).eval()
+    policy.generation_config.repetition_penalty = 1.3
+    policy.generation_config.do_sample = True
+    policy.generation_config.temperature = 0.7
+    policy.generation_config.top_p = 0.8
+    policy.generation_config.top_k = 20
+    rows = [[4, 5, 6, 7, 8], [9, 10, 11], [12, 13, 14, 15, 16, 17, 18]]
+    seen: dict[str, object] = {}
+    original = policy.generate
+
+    def generate(*args, **kwargs):
+        seen["kwargs"] = dict(kwargs)
+        return original(*args, **kwargs)
+
+    policy.generate = generate
+    completions, settings = generate_completions(
+        policy,
+        _TextTokenizer(),
+        prompt_ids=rows,
+        max_new_tokens=6,
+        pad_token_id=PAD,
+        eos_token_id=EOS,
+    )
+    kwargs = seen["kwargs"]
+    assert isinstance(kwargs, dict)
+    assert kwargs["do_sample"] is False
+    assert kwargs["repetition_penalty"] == 1.0
+    assert kwargs["temperature"] == 1.0
+    assert kwargs["top_p"] == 1.0
+    assert "top_k" in kwargs and kwargs["top_k"] is None
+    assert kwargs["num_beams"] == 1
+    assert kwargs["use_cache"] is True
+    assert kwargs["max_new_tokens"] == 6
+    assert kwargs["pad_token_id"] == PAD
+    assert kwargs["eos_token_id"] == EOS
+    assert isinstance(kwargs["attention_mask"], torch.Tensor)
+    assert settings == {
+        "do_sample": False,
+        "repetition_penalty": 1.0,
+        "temperature": 1.0,
+        "top_p": 1.0,
+        "top_k": None,
+        "num_beams": 1,
+        "use_cache": True,
+        "max_new_tokens": 6,
+        "pad_token_id": PAD,
+        "eos_token_id": EOS,
+    }
+    json.dumps(settings)
+    rollout = _rollout_argmax(policy, rows, 6)
+    got = [item.token_ids for item in completions]
+    if got != rollout:
+        margin = _margin_at_first_mismatch(policy, rows, rollout, got)
+        raise AssertionError(f"greedy tokens {got} != rollout argmax {rollout}; {margin}")
+    query, _lengths = _left_pad(rows)
+    width = query.shape[1]
+    mask = torch.zeros_like(query)
+    for index, row in enumerate(rows):
+        mask[index, width - len(row) :] = 1
+    torch.manual_seed(0)
+    honoured = original(
+        input_ids=query,
+        attention_mask=mask,
+        pad_token_id=PAD,
+        eos_token_id=EOS,
+        use_cache=True,
+        max_new_tokens=6,
+    )
+    honoured_rows = []
+    for row in honoured[:, width:].tolist():
+        ids = [int(token) for token in row]
+        if EOS in ids:
+            ids = ids[: ids.index(EOS) + 1]
+        honoured_rows.append(tuple(ids))
+    assert honoured_rows != rollout
+
+
+def test_a_row_that_emits_eos_is_ended_with_eos() -> None:
+    """EOS on the first step, and EOS on the last allowed step.
+
+    A full-length row whose last token is EOS ended on EOS. The length
+    alone does not mark it truncated.
+    """
+    policy = tiny_causal_lm(0).eval()
+    rows = [[4, 5, 6, 7, 8], [9, 10, 11]]
+    lengths = torch.tensor([len(row) for row in rows], dtype=torch.long)
+    restore = _force_eos_after(policy, lengths, [0, 3])
+    try:
+        completions, _settings = generate_completions(
+            policy,
+            _TextTokenizer(),
+            prompt_ids=rows,
+            max_new_tokens=4,
+            pad_token_id=PAD,
+            eos_token_id=EOS,
+        )
+    finally:
+        policy.forward = restore
+    assert completions[0].stop == "ended_with_eos"
+    assert completions[0].token_ids == (EOS,)
+    assert completions[1].stop == "ended_with_eos"
+    assert completions[1].token_ids[-1] == EOS
+    assert len(completions[1].token_ids) == 4
+    assert EOS not in completions[1].token_ids[:-1]
+
+
+def test_a_row_without_eos_is_truncated_at_max_new_tokens() -> None:
+    completions, _settings = generate_completions(
+        tiny_causal_lm(0).eval(),
+        _TextTokenizer(),
+        prompt_ids=[[4, 5, 6, 7, 8]],
+        max_new_tokens=4,
+        pad_token_id=PAD,
+        eos_token_id=EOS,
+    )
+    assert completions[0].stop == "truncated_at_max_new_tokens"
+    assert len(completions[0].token_ids) == 4
+    assert EOS not in completions[0].token_ids
+
+
 def test_messages_use_the_turn_end_from_load_policy() -> None:
     tokenizer = tiny_tokenizer()
     # The saved tiny model stores eos [1, 2]. The turn token is 2, and
@@ -378,7 +511,7 @@ def test_messages_use_the_turn_end_from_load_policy() -> None:
     ]
     prompt_ids = [chat_prompt_ids(tokenizer, chat) for chat in messages]
     policy = tiny_causal_lm(0).eval()
-    from_messages = generate_completions(
+    from_messages, _settings = generate_completions(
         policy,
         tokenizer,
         messages=messages,
@@ -386,7 +519,7 @@ def test_messages_use_the_turn_end_from_load_policy() -> None:
         pad_token_id=pad,
         eos_token_id=eos,
     )
-    from_ids = generate_completions(
+    from_ids, _settings = generate_completions(
         policy,
         tokenizer,
         prompt_ids=prompt_ids,
