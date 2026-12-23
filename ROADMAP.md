@@ -2468,13 +2468,55 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     margin. This is algorithm equivalence on `tiny_lm`. It is not the
     Qwen measurement named under S1.3b.
 
-### [~] S1.2b Evaluation generation
+### [x] S1.2b Evaluation generation
 - Branch: `feat/S1.2b-eval-generation`.
 - Held-out completions use Hugging Face `generate` with the KV cache on (`use_cache` true). `generate_rollout` still forwards the whole prefix at every new token.
 - A test on `tiny_lm` must show the greedy token ids from that `generate` call match the rollout path's greedy tokens. Greedy on the rollout path is argmax of the next-token logits, with temperature scaling and nucleus sampling off.
 - Notes:
   - 2026-12-22. Moved out of S1.2. Not implemented.
   - 2026-12-23. Started. The generation function is not in the split commit.
+  - 2026-12-23. `generate_completions` is in `src/rlpost/generate.py`.
+    The CLI does not call it. CPU, fp32, `tiny_causal_lm` seed 0
+    unless noted, transformers 5.22.0, torch 2.15.0+cpu. Nothing
+    is downloaded. `generate` is `do_sample` false, `num_beams` 1,
+    `use_cache` true, `repetition_penalty` 1. The comparison is
+    `generate_rollout` with argmax in place of `torch.multinomial`.
+    Temperature is 1 and `top_p` is 1, so the logits are not scaled
+    and the nucleus is off. The rollout still forwards the whole
+    prefix and passes `padding_attention`.
+    Prompts `[4, 5, 6, 7, 8]`, `[9, 10, 11]`, and
+    `[12, 13, 14, 15, 16, 17, 18]`, left-padded, pad 0. The model
+    config eos was set to 1. The call passes eos 2. EOS is forced
+    when 0 and 2 new tokens have already been written on the first
+    two rows. Both paths return `(2,)`, `(60, 87, 2)`, and
+    `(35, 124, 18, 32, 53, 109)`. The raw `generate` tensor pads
+    the finished rows with 0. Those pads are not returned. Passing
+    eos 1 does not pad the row out after the forced 2.
+    On the natural steps of that run the smallest top-1/top-2
+    margin is 0.0028256773948669434, row 2 step 5, ids 109 and 27.
+    Tokens still match. The same prompts with no forced EOS, 8
+    steps, also match. The smallest margin there is
+    0.0008032619953155518. The test does not use either margin as
+    a tolerance. A mismatch fails and reports the margin at that
+    step.
+    Prompt `[0, 7, 20, 21, 22]` uses the pad id as a real token,
+    beside `[9, 10, 11]`. With the explicit mask the completions
+    are `(85, 68, 70)` and `(60, 87, 99)`. Without the mask,
+    `generate` infers padding from `id != pad_token_id` and the
+    first completion is `(85, 68, 79)`. The third token changes.
+    The test fails if the mask argument is removed.
+    Prompt `[4, 5, 6]` generated alone matches the same prompt
+    left-padded in a batch with a longer row and a shorter row.
+    That model is seed 1. Six new tokens:
+    `(78, 36, 40, 127, 98, 75)`.
+    On the word-level tokenizer, generation eos `[1, 2]` resolves
+    to 2, the `<turn>` id. `tokenizer.eos_token_id` is 1. A chat
+    batch with unequal lengths matches the same ids passed as
+    `prompt_ids`.
+    bf16 generation is not measured. The L4 pilot records it.
+    This result is fp32 only. The test file is not marked slow.
+    `.venv`, Python 3.12.3: 343 passed, 6 deselected, 146.80s.
+    Ruff check and ruff format check passed.
 
 ### [-] S1.2c Harness
 - Split on 2026-12-23 into S1.2c-1, S1.2c-2, and S1.2c-3. Each is its own PR. The work list is those three items. The notes stay here.
@@ -2541,6 +2583,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-22. The field, the dev-last carve, and the CPU test are in this PR. The pilot has not been run. `dev_size` 1000 is `PROPOSED, owner approves` in `docs/PREREGISTRATION.md`. The preregistration stays a draft. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves` until the S1.2 CPU test on `tiny_lm` measures our scalar DPO loss against TRL 1.17.1.
   - 2026-12-23. S1.2a measured that trajectory. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves`. The pilot has not been run.
   - 2026-12-23. The CPU `tiny_lm` result shows algorithm equivalence only. The ours-vs-TRL scalar-loss gap must also be measured on Qwen2.5-0.5B on the L4, same batches, fp32, 32 steps. The 1e-4 tolerance comes from that measurement. It stays `PROPOSED, owner approves`. The pilot has not been run.
+  - 2026-12-23. S1.2b greedy generation is measured on CPU in fp32 only. bf16 generation on the L4 is not measured. The pilot records it. The pilot has not been run.
 
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
@@ -2670,4 +2713,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-22 · S1.2 · Split into S1.2a (CPU loss-trajectory parity), S1.2b (evaluation generation), and S1.2c (the harness). · 38a0cfc
 - 2026-12-23 · S1.2a · 32-step tiny_lm loss trajectory matches TRL 1.17.1. The gap does not grow. 1e-6 is the proposed margin. 1e-4 stays proposed. 331 passed. · fe4690e
 - 2026-12-23 · S1.2a · Level 2 is the same trajectory as level 1. global_step is 32. eps and max_grad_norm move the loss past 1e-6 on both levels. weight decay 0 does not, so the matched run asserts the optimizer fields. The tiny_lm result is algorithm equivalence. The 1e-4 line waits on the Qwen L4 measurement. 336 passed. · 1d22644
-- 2026-12-23 · S1.2c · Split into S1.2c-1 (gather_logprobs memory), S1.2c-2 (gradient accumulation), and S1.2c-3 (the harness). Each is its own PR.
+- 2026-12-23 · S1.2c · Split into S1.2c-1 (gather_logprobs memory), S1.2c-2 (gradient accumulation), and S1.2c-3 (the harness). Each is its own PR. · 59b16d7

@@ -20,6 +20,8 @@ Prompt tokens and padding stay out of the PPO loss, the KL, and the advantage st
 
 Resuming from a checkpoint matches the uninterrupted run: losses and metrics with `==`, weights with `torch.equal`. For `--tiny`, see [tests/test_sft_cli.py](tests/test_sft_cli.py), [tests/test_reward_cli.py](tests/test_reward_cli.py), [tests/test_ppo_cli.py](tests/test_ppo_cli.py), and [tests/test_dpo_cli.py](tests/test_dpo_cli.py). [tests/test_hf_cli.py](tests/test_hf_cli.py) does it again with a local model.
 
+Greedy completions match the uncached rollout argmax on `tiny_lm`, including a left-padded batch and an early EOS. That is [tests/test_s1_2b_generate.py](tests/test_s1_2b_generate.py). The CLI does not call it.
+
 ## What is not done
 
 No training benchmark has been run. The open harness is [S1.2c-3](ROADMAP.md#s12c-3-harness).

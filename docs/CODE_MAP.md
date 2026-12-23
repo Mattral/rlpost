@@ -68,6 +68,18 @@ Status: tested on CPU without the network. A tiny Llama is saved with `save_pret
 
 Tests: `tests/test_hf_load.py`. See [S0.11e-a](../ROADMAP.md#s011e-a-model-and-tokenizer-loading).
 
+## `src/rlpost/generate.py`
+
+`generate_completions(policy, tokenizer, prompt_ids=None, messages=None, max_new_tokens, pad_token_id, eos_token_id)` is the held-out greedy path. Pass exactly one of `prompt_ids` or `messages`. `messages` goes through `chat_prompt_ids`, so the generation prompt is added. `pad_token_id` and `eos_token_id` are arguments. For a loaded policy they are `LoadedPolicy.pad_token_id` and `LoadedPolicy.eos_token_id`. The eos is the chat template's turn end, which can differ from `tokenizer.eos_token_id`. The function does not read either id from the tokenizer or the model config.
+
+Rows are left-padded. The call is Hugging Face `generate` with `do_sample` false, `num_beams` 1, `use_cache` true, `repetition_penalty` 1, and an explicit `attention_mask`. A missing mask is inferred from `id != pad_token_id`, which hides a real prompt token that uses the pad id. The policy is `eval` for the call and the previous mode is restored.
+
+The return is a `Completion` per row. `token_ids` includes that row's EOS and nothing after it. Pads written after EOS are dropped. `text` is `tokenizer.decode` of those ids with special tokens kept. A row that never emits EOS keeps `max_new_tokens` ids. The CLI does not call this function. `generate_rollout` is unchanged and still forwards the whole prefix.
+
+Status: tested on CPU, fp32, `tiny_causal_lm`, no download. The cached greedy tokens match `generate_rollout` with argmax in place of `torch.multinomial`, temperature 1, nucleus off. A left-padded prompt matches the same prompt generated alone. bf16 is not measured. See [S1.2b](../ROADMAP.md#s12b-evaluation-generation).
+
+Tests: `tests/test_s1_2b_generate.py`.
+
 ## `src/rlpost/dataset.py`
 
 `load_preferences` reads rows whose `chosen` and `rejected` cells are HH-RLHF transcripts. `parse_hh_transcript` splits on `\n\nHuman: ` and `\n\nAssistant: `. Contents are not stripped. The prompt is every turn except the last assistant turn. `chosen` and `rejected` are that last turn's text. A row that does not parse is counted as `unparsed`. A parsed row whose prompt turns differ is `mismatched_prefix`. An empty or whitespace-only completion is `empty_completion`. Final assistant texts that are equal after `str.strip` are `identical`, so `yes` against `yes ` is dropped. Kept text is not stripped. A row is only one of those counts, and the length check is a fifth count, `over_length`. Drop counts cover the examined rows only. There is no training `DataLoader`. `get_dataloader` and `IgnorePaddingLabelCollator` were deleted with the Hugging Face SFT path.
