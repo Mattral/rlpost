@@ -2359,14 +2359,8 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     reproducible from the repo)`. Carried-over fields are quoted only
     in these notes.
 
-### [ ] S1.2 Benchmark harness
-- Config-driven runner that writes one JSON per run to `benchmarks/results/`: git SHA and dirty flag,
-  package versions, GPU, dtype, model ids, data slice, seeds, full config, per-step and final metrics.
-- Resumable.
-- A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) that run the
-  same config.
-- A plotting script that reads JSON only.
-- Before the registered run, a CPU CI test shows our scalar DPO loss against TRL 1.17.1 over 32 steps on `tiny_lm` in fp32, with identical batches and matching optimizer settings (AdamW eps, weight decay, no warmup, same `max_grad_norm`). The tolerance is derived from that measurement. The 1e-4 stays `PROPOSED, owner approves` until then.
+### [-] S1.2 Benchmark harness
+- Split on 2026-12-22 into S1.2a, S1.2b, and S1.2c. The work list is those three items. The notes stay here.
 - Notes:
   - 2026-11-04: DPO `train_step` was one pair, shape `[1, T]`. Batched
     collation had to land before this harness.
@@ -2406,6 +2400,32 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     The claim-2 tolerance is derived from that measurement. The 1e-4
     in `docs/PREREGISTRATION.md` stays `PROPOSED, owner approves`
     until then. The test is part of this harness. It is not in this PR.
+  - 2026-12-22. Split into S1.2a (CPU loss-trajectory parity), S1.2b
+    (evaluation generation), and S1.2c (the harness). This heading is
+    not the work list anymore.
+
+### [~] S1.2a CPU loss-trajectory parity
+- Branch: `test/S1.2a-dpo-loss-trajectory`.
+- Ours against TRL 1.17.1 DPO over 32 steps on `tiny_lm` in fp32. This is claim 2's mechanical check.
+- The same batches, in the same order, go through our DPO step and through TRL 1.17.1's loss. Each side uses AdamW with the same learning rate, betas, eps, weight decay, and `max_grad_norm`, no warmup, and a constant learning rate, in fp32.
+- A second level calls `DPOTrainer.train()` on that data with a matching `DPOConfig`: constant schedule, no warmup, the same batch size and gradient accumulation, `logging_steps` 1, dropout off, `loss_type` sigmoid, `label_smoothing` 0, fp32.
+- The tolerance comes from that measurement. `1e-4` in `docs/PREREGISTRATION.md` stays `PROPOSED, owner approves`.
+- Notes:
+  - 2026-12-22. Started. The 32-step measurement is not in the split commit.
+
+### [ ] S1.2b Evaluation generation
+- Held-out completions use Hugging Face `generate` with the KV cache on (`use_cache` true). `generate_rollout` still forwards the whole prefix at every new token.
+- A test on `tiny_lm` must show the greedy token ids from that `generate` call match the rollout path's greedy tokens. Greedy on the rollout path is argmax of the next-token logits, with temperature scaling and nucleus sampling off.
+- Notes:
+  - 2026-12-22. Moved out of S1.2. Not implemented.
+
+### [ ] S1.2c Harness
+- One run config trains our DPO or TRL's DPO on the same model SHA, the same dataset slice, and the same seed.
+- One JSON per run under `benchmarks/results/`: git SHA and dirty flag, package versions, GPU, dtype, model ids, data slice, seeds, full config, per-step and final metrics.
+- With `--device cuda`, the run fails when `provenance.device` is not `cuda`.
+- Resumable. A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) run the same config. A plotting script reads JSON only.
+- Notes:
+  - 2026-12-22. Moved out of S1.2. Not implemented. The earlier harness notes stay on S1.2.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -2546,3 +2566,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-20 · S0.11e-c1 · W&B removed: `log_to_wandb`, the wandb import, `wandb.log`, and `wandb.define_metric` are gone. A YAML that sets `log_to_wandb` raises. 300 passed. · f609644
 - 2026-12-21 · S0.10 · `train-sft`, `train-reward`, and `run-dpo` take `--device` (`cpu` or `cuda`). A CPU batch going to CUDA is pinned. Adam moments follow the parameter on load. `run-ppo` has no `--device`. P2000 fp32 smoke on the local tiny model: 20 SFT steps, a 5-step resume, 20 reward steps, and 20 DPO steps. PPO was not run. Smoke test, not a benchmark. 315 passed. · fec6c1b
 - 2026-12-21 · S0.10 · The torch floor is `torch>=2.14` after one `pytest -q` on `2.14.1+cu126` (315 passed, 0 failed). CI stays on `torch==2.15.0+cpu`. An SFT forward records the batch device and fails when that device stays CPU. 316 passed. · d6ada6c
+- 2026-12-22 · S1.2 · Split into S1.2a (CPU loss-trajectory parity), S1.2b (evaluation generation), and S1.2c (the harness). S1.2a is in progress. · test/S1.2a-dpo-loss-trajectory
