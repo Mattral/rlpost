@@ -42,13 +42,35 @@ the parameter gap. That margin sits above those maxima.
 ``docs/PREREGISTRATION.md`` still says 1e-4, and that line stays
 ``PROPOSED, owner approves``.
 
-Changing AdamW ``eps`` from 1e-8 to 1e-4 on the TRL side of level 1 leaves
-step 0 unchanged. The loss gap then reaches 6.12318515777587890625e-04
-and the parameter gap reaches 6.75992108881473541260e-04. That loss gap
-is larger in the second half of the run than in the first. Setting
-``weight_decay`` to 0 instead of 0.01 moved the scalar loss by
-3.5762786865234375e-07, which stays under 1e-6, so the failure check
-uses ``eps``.
+The two levels print the same gaps because they are one trajectory.
+On this CPU the 32 per-step losses are bitwise equal across the levels,
+and the weights after step 32 are bitwise equal. Level 1 calls
+``_compute_loss`` and then AdamW with ``clip_grad_norm_``. ``train()``
+calls that same ``_compute_loss``. ``loss_is_scaled_for_ga`` is False, so
+Trainer divides the loss by ``current_gradient_accumulation_steps``, and
+``Accelerator.backward`` divides by ``gradient_accumulation_steps`` again.
+Both values are 1 here, so the backward loss is the scalar DPO loss.
+``Accelerator.clip_grad_norm_`` calls ``torch.nn.utils.clip_grad_norm_``
+on this CPU run. The AdamW passed into ``DPOTrainer`` is the optimizer
+that steps. ``_OrderedDPO`` feeds the same token batches the level-1
+loop collates.
+
+Step 0 loss is 6.93147182464599609375e-01 on both sides. Step 31 loss is
+6.83543384075164794922e-01 on both sides. The max absolute weight
+movement from initialization is 7.01669603586196899414e-04 on both sides.
+
+Changing one TRL-side setting, both levels, against the 1e-6 margin:
+
+- AdamW ``eps`` 1e-4: loss gap 6.12318515777587890625e-04, weight gap
+  6.75992108881473541260e-04. Both over the margin.
+- ``weight_decay`` 0: loss gap 3.5762786865234375e-07, under the margin,
+  and weight gap 7.62939453125e-06, over the margin. The matched run
+  asserts ``param_groups`` lr, betas, eps, and weight_decay, and the
+  clip value, on both optimizers.
+- ``max_grad_norm`` 1e-3: loss gap 1.20699405670166015625e-04, weight gap
+  4.98186796903610229492e-04. Both over the margin. The perturbed clip
+  is 1e-3, not 0. ``clip_grad_norm_(0)`` would zero the gradients, and
+  our ``clip_gradients`` skips a 0.
 """
 
 from __future__ import annotations
@@ -148,7 +170,7 @@ def _adamw(
     )
 
 
-def _dpo_config(output_dir: str) -> DPOConfig:
+def _dpo_config(output_dir: str, *, max_grad_norm: float = MAX_GRAD_NORM) -> DPOConfig:
     return DPOConfig(
         output_dir=output_dir,
         learning_rate=LR,
@@ -157,7 +179,7 @@ def _dpo_config(output_dir: str) -> DPOConfig:
         adam_beta2=BETAS[1],
         adam_epsilon=EPS,
         optim="adamw_torch",
-        max_grad_norm=MAX_GRAD_NORM,
+        max_grad_norm=max_grad_norm,
         per_device_train_batch_size=BATCH,
         gradient_accumulation_steps=1,
         lr_scheduler_type="constant",
@@ -285,39 +307,121 @@ def _weight_gap(left: torch.nn.Module, right: torch.nn.Module) -> float:
     return gap
 
 
+def _clone_weights(module: torch.nn.Module) -> dict[str, torch.Tensor]:
+    return {name: param.detach().clone() for name, param in module.named_parameters()}
+
+
+def _weight_movement(initial: dict[str, torch.Tensor], module: torch.nn.Module) -> float:
+    gap = 0.0
+    for name, param in module.named_parameters():
+        gap = max(gap, (param.detach() - initial[name]).abs().max().item())
+    return gap
+
+
+def _our_step(trainer: DPOTrainer, batch: dict[str, torch.Tensor]) -> float:
+    parts = _split(batch)
+    metrics = trainer.train_token_step(
+        parts["chosen_ids"],
+        parts["chosen_attention_mask"],
+        parts["chosen_completion_mask"],
+        parts["rejected_ids"],
+        parts["rejected_attention_mask"],
+        parts["rejected_completion_mask"],
+    )
+    return metrics.dpo_loss
+
+
 def _level1(
     batches: list[dict[str, torch.Tensor]],
     tokenizer: object,
     *,
     trl_eps: float = EPS,
-) -> tuple[list[float], list[float], torch.nn.Module, torch.nn.Module]:
+    trl_weight_decay: float = WEIGHT_DECAY,
+    trl_clip: float = MAX_GRAD_NORM,
+) -> SimpleNamespace:
     ours_policy, ours_ref = _pair()
     trl_policy, trl_ref = _pair()
     add_fused_lm_head(trl_policy, outputs=("log_probs", "entropy", "mean_logits", "is_top1"))
     add_fused_lm_head(trl_ref)
     ours = _our_trainer(ours_policy, ours_ref, tokenizer)
-    optimizer = _adamw(trl_policy, eps=trl_eps)
+    optimizer = _adamw(trl_policy, eps=trl_eps, weight_decay=trl_weight_decay)
+    ours_init = _clone_weights(ours_policy)
+    trl_init = _clone_weights(trl_policy)
     ours_losses: list[float] = []
     trl_losses: list[float] = []
     for batch in batches:
-        parts = _split(batch)
-        metrics = ours.train_token_step(
-            parts["chosen_ids"],
-            parts["chosen_attention_mask"],
-            parts["chosen_completion_mask"],
-            parts["rejected_ids"],
-            parts["rejected_attention_mask"],
-            parts["rejected_completion_mask"],
-        )
-        ours_losses.append(metrics.dpo_loss)
+        ours_losses.append(_our_step(ours, batch))
         trl_policy.train()
         loss = _trl_loss(trl_policy, trl_ref, batch)
         optimizer.zero_grad()
         loss.backward()
-        torch.nn.utils.clip_grad_norm_(trl_policy.parameters(), MAX_GRAD_NORM)
+        torch.nn.utils.clip_grad_norm_(trl_policy.parameters(), trl_clip)
         optimizer.step()
         trl_losses.append(float(loss.detach()))
-    return ours_losses, trl_losses, ours_policy, trl_policy
+    return SimpleNamespace(
+        ours_losses=ours_losses,
+        trl_losses=trl_losses,
+        ours_policy=ours_policy,
+        trl_policy=trl_policy,
+        ours_optimizer=ours.optimizer,
+        trl_optimizer=optimizer,
+        ours_clip=ours.config.optimization.max_grad_norm,
+        trl_clip=trl_clip,
+        ours_move=_weight_movement(ours_init, ours_policy),
+        trl_move=_weight_movement(trl_init, trl_policy),
+        ours_ref=ours_ref,
+        trl_ref=trl_ref,
+        trainer=None,
+        held=None,
+    )
+
+
+def _level2(
+    tokenizer: object,
+    output_dir: str,
+    *,
+    trl_eps: float = EPS,
+    trl_weight_decay: float = WEIGHT_DECAY,
+    trl_clip: float = MAX_GRAD_NORM,
+) -> SimpleNamespace:
+    """``DPOTrainer.train()`` on the ordered sampler.
+
+    The returned policy is ``trainer.model`` after ``train()`` returns.
+    """
+
+    ours_policy, ours_ref = _pair()
+    trl_policy, trl_ref = _pair()
+    ours = _our_trainer(ours_policy, ours_ref, tokenizer)
+    trainer = _OrderedDPO(
+        model=trl_policy,
+        ref_model=trl_ref,
+        args=_dpo_config(output_dir, max_grad_norm=trl_clip),
+        train_dataset=Dataset.from_list(_rows()),
+        processing_class=tokenizer,
+        optimizers=(_adamw(trl_policy, eps=trl_eps, weight_decay=trl_weight_decay), None),
+    )
+    ours_init = _clone_weights(ours_policy)
+    trl_init = _clone_weights(trainer.model)
+    ours_losses = [_our_step(ours, batch) for batch in _sequential_batches(trainer)]
+    held = trainer.model
+    trainer.train()
+    logged = [row["loss"] for row in trainer.state.log_history if "loss" in row]
+    return SimpleNamespace(
+        ours_losses=ours_losses,
+        trl_losses=logged,
+        ours_policy=ours_policy,
+        trl_policy=trainer.model,
+        ours_optimizer=ours.optimizer,
+        trl_optimizer=trainer.optimizer,
+        ours_clip=ours.config.optimization.max_grad_norm,
+        trl_clip=trainer.args.max_grad_norm,
+        ours_move=_weight_movement(ours_init, ours_policy),
+        trl_move=_weight_movement(trl_init, trainer.model),
+        ours_ref=ours_ref,
+        trl_ref=trl_ref,
+        trainer=trainer,
+        held=held,
+    )
 
 
 def test_trl_pin() -> None:
@@ -400,60 +504,115 @@ def _assert_trajectory(
     assert second <= LOSS_ATOL
 
 
+def _assert_matched_hyperparameters(run: SimpleNamespace) -> None:
+    """Lock the optimizer fields the weight-decay loss gap does not catch.
+
+    Setting TRL ``weight_decay`` to 0 leaves the scalar-loss gap under
+    1e-6. These fields are the matched run's, read from ``param_groups``.
+    """
+
+    for optimizer in (run.ours_optimizer, run.trl_optimizer):
+        assert len(optimizer.param_groups) == 1
+        group = optimizer.param_groups[0]
+        assert group["lr"] == LR
+        assert group["betas"] == BETAS
+        assert group["eps"] == EPS
+        assert group["weight_decay"] == WEIGHT_DECAY
+    assert run.ours_clip == MAX_GRAD_NORM
+    assert run.trl_clip == MAX_GRAD_NORM
+
+
+def _assert_run_moves(run: SimpleNamespace) -> None:
+    assert abs(run.ours_losses[STEPS - 1] - run.ours_losses[0]) > LOSS_ATOL
+    assert abs(run.trl_losses[STEPS - 1] - run.trl_losses[0]) > LOSS_ATOL
+    assert run.ours_move > 100 * WEIGHT_ATOL
+    assert run.trl_move > 100 * WEIGHT_ATOL
+
+
 def test_level1_and_level2_stay_inside_the_measured_margin(tmp_path) -> None:
     tokenizer = tiny_tokenizer()
     holder = _prepare(tokenizer, str(tmp_path / "hold"))
-    batches = _sequential_batches(holder)
-    ours, theirs, left, right = _level1(batches, tokenizer)
-    _assert_trajectory(ours, theirs, left, right)
-    assert holder.optimizer.defaults["lr"] == LR
-    assert holder.optimizer.defaults["betas"] == BETAS
-    assert holder.optimizer.defaults["eps"] == EPS
-    assert holder.optimizer.defaults["weight_decay"] == WEIGHT_DECAY
-    assert len(holder.optimizer.param_groups) == 1
+    level1 = _level1(_sequential_batches(holder), tokenizer)
+    _assert_trajectory(level1.ours_losses, level1.trl_losses, level1.ours_policy, level1.trl_policy)
+    _assert_matched_hyperparameters(level1)
+    _assert_run_moves(level1)
 
-    ours_policy, ours_ref = _pair()
-    trl_policy, trl_ref = _pair()
-    trainer = _OrderedDPO(
-        model=trl_policy,
-        ref_model=trl_ref,
-        args=_dpo_config(str(tmp_path / "train")),
-        train_dataset=Dataset.from_list(_rows()),
-        processing_class=tokenizer,
-        optimizers=(_adamw(trl_policy), None),
-    )
-    ours_loop = _our_trainer(ours_policy, ours_ref, tokenizer)
-    assert ours_loop.optimizer.defaults["betas"] == BETAS
-    assert ours_loop.optimizer.defaults["eps"] == EPS
-    assert len(ours_loop.optimizer.param_groups) == 1
-    ours_losses = []
-    for batch in _sequential_batches(trainer):
-        parts = _split(batch)
-        metrics = ours_loop.train_token_step(
-            parts["chosen_ids"],
-            parts["chosen_attention_mask"],
-            parts["chosen_completion_mask"],
-            parts["rejected_ids"],
-            parts["rejected_attention_mask"],
-            parts["rejected_completion_mask"],
-        )
-        ours_losses.append(metrics.dpo_loss)
-    trainer.train()
-    logged = [row["loss"] for row in trainer.state.log_history if "loss" in row]
-    rates = [row["learning_rate"] for row in trainer.state.log_history if "loss" in row]
+    level2 = _level2(tokenizer, str(tmp_path / "train"))
+    assert level2.trainer.model is level2.held
+    assert level2.trl_policy is level2.trainer.model
+    assert level2.trainer.state.global_step == STEPS
+    logged = [row["loss"] for row in level2.trainer.state.log_history if "loss" in row]
+    assert logged == level2.trl_losses
+    assert len(logged) == STEPS
+    assert sum("train_loss" in row for row in level2.trainer.state.log_history) == 1
+    assert level2.trainer.loss_is_scaled_for_ga is False
+    assert level2.trainer.args.gradient_accumulation_steps == 1
+    assert level2.trainer.accelerator.gradient_accumulation_steps == 1
+    rates = [row["learning_rate"] for row in level2.trainer.state.log_history if "loss" in row]
     assert rates
     assert all(rate == LR for rate in rates)
-    assert "loss" in trainer.state.log_history[0]
-    _assert_trajectory(ours_losses, logged, ours_policy, trainer.model)
-    assert all(not parameter.requires_grad for parameter in trl_ref.parameters())
-    assert all(not parameter.requires_grad for parameter in ours_ref.parameters())
+    assert "loss" in level2.trainer.state.log_history[0]
+    _assert_trajectory(level2.ours_losses, level2.trl_losses, level2.ours_policy, level2.trl_policy)
+    _assert_matched_hyperparameters(level2)
+    _assert_run_moves(level2)
+    assert level1.ours_losses == level2.ours_losses
+    assert level1.trl_losses == level2.trl_losses
+    assert _weight_gap(level1.ours_policy, level2.ours_policy) == 0.0
+    assert _weight_gap(level1.trl_policy, level2.trl_policy) == 0.0
+    assert all(not parameter.requires_grad for parameter in level2.trl_ref.parameters())
+    assert all(not parameter.requires_grad for parameter in level2.ours_ref.parameters())
 
 
-def test_a_different_adam_eps_exceeds_the_margin(tmp_path) -> None:
+def _diverged(tmp_path, level: str, **kwargs: float) -> SimpleNamespace:
     tokenizer = tiny_tokenizer()
-    holder = _prepare(tokenizer, str(tmp_path))
-    ours, theirs, left, right = _level1(_sequential_batches(holder), tokenizer, trl_eps=1e-4)
-    assert abs(ours[0] - theirs[0]) <= LOSS_ATOL
-    absolute, _ = _loss_gaps(ours, theirs)
+    if level == "level1":
+        holder = _prepare(tokenizer, str(tmp_path))
+        return _level1(_sequential_batches(holder), tokenizer, **kwargs)
+    if level == "level2":
+        return _level2(tokenizer, str(tmp_path), **kwargs)
+    raise AssertionError(level)
+
+
+@pytest.mark.parametrize("level", ["level1", "level2"])
+def test_a_different_adam_eps_exceeds_the_margin(tmp_path, level: str) -> None:
+    run = _diverged(tmp_path, level, trl_eps=1e-4)
+    assert abs(run.ours_losses[0] - run.trl_losses[0]) <= LOSS_ATOL
+    absolute, _relative = _loss_gaps(run.ours_losses, run.trl_losses)
     assert absolute > LOSS_ATOL
-    assert _weight_gap(left, right) > WEIGHT_ATOL
+    assert _weight_gap(run.ours_policy, run.trl_policy) > WEIGHT_ATOL
+    assert run.trl_optimizer.param_groups[0]["eps"] == 1e-4
+    assert run.ours_optimizer.param_groups[0]["eps"] == EPS
+
+
+@pytest.mark.parametrize("level", ["level1", "level2"])
+def test_weight_decay_zero_stays_under_the_loss_margin(tmp_path, level: str) -> None:
+    """The loss gap stays under 1e-6. The weight gap does not.
+
+    ``test_level1_and_level2_stay_inside_the_measured_margin`` asserts the
+    matched ``param_groups`` and the clip, because this loss gap does not.
+    """
+
+    run = _diverged(tmp_path, level, trl_weight_decay=0.0)
+    assert abs(run.ours_losses[0] - run.trl_losses[0]) <= LOSS_ATOL
+    absolute, _relative = _loss_gaps(run.ours_losses, run.trl_losses)
+    assert absolute <= LOSS_ATOL
+    assert _weight_gap(run.ours_policy, run.trl_policy) > WEIGHT_ATOL
+    ours = run.ours_optimizer.param_groups[0]
+    trl = run.trl_optimizer.param_groups[0]
+    assert trl["weight_decay"] == 0.0
+    assert ours["weight_decay"] == WEIGHT_DECAY
+    assert ours["lr"] == trl["lr"] == LR
+    assert ours["betas"] == trl["betas"] == BETAS
+    assert ours["eps"] == trl["eps"] == EPS
+    assert run.ours_clip == run.trl_clip == MAX_GRAD_NORM
+
+
+@pytest.mark.parametrize("level", ["level1", "level2"])
+def test_a_tighter_max_grad_norm_exceeds_the_margin(tmp_path, level: str) -> None:
+    run = _diverged(tmp_path, level, trl_clip=1e-3)
+    assert abs(run.ours_losses[0] - run.trl_losses[0]) <= LOSS_ATOL
+    absolute, _relative = _loss_gaps(run.ours_losses, run.trl_losses)
+    assert absolute > LOSS_ATOL
+    assert _weight_gap(run.ours_policy, run.trl_policy) > WEIGHT_ATOL
+    assert run.trl_clip == 1e-3
+    assert run.ours_clip == MAX_GRAD_NORM
