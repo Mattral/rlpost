@@ -143,11 +143,12 @@ def _our_trainer(
     *,
     weight_decay: float = WEIGHT_DECAY,
     max_grad_norm: float = MAX_GRAD_NORM,
+    lr: float = LR,
 ) -> DPOTrainer:
     config = TrainingConfig.toy_mode()
     config.model.policy_model_id = "tiny_lm"
     config.model.dtype = "float32"
-    config.optimization.learning_rate = LR
+    config.optimization.learning_rate = lr
     config.optimization.weight_decay = weight_decay
     config.optimization.max_grad_norm = max_grad_norm
     config.alignment.dpo_beta = BETA
@@ -160,31 +161,40 @@ def _adamw(
     *,
     eps: float = EPS,
     weight_decay: float = WEIGHT_DECAY,
+    lr: float = LR,
 ) -> AdamW:
     return AdamW(
         policy.parameters(),
-        lr=LR,
+        lr=lr,
         betas=BETAS,
         eps=eps,
         weight_decay=weight_decay,
     )
 
 
-def _dpo_config(output_dir: str, *, max_grad_norm: float = MAX_GRAD_NORM) -> DPOConfig:
+def _dpo_config(
+    output_dir: str,
+    *,
+    max_grad_norm: float = MAX_GRAD_NORM,
+    lr: float = LR,
+    per_device_train_batch_size: int = BATCH,
+    gradient_accumulation_steps: int = 1,
+    max_steps: int = STEPS,
+) -> DPOConfig:
     return DPOConfig(
         output_dir=output_dir,
-        learning_rate=LR,
+        learning_rate=lr,
         weight_decay=WEIGHT_DECAY,
         adam_beta1=BETAS[0],
         adam_beta2=BETAS[1],
         adam_epsilon=EPS,
         optim="adamw_torch",
         max_grad_norm=max_grad_norm,
-        per_device_train_batch_size=BATCH,
-        gradient_accumulation_steps=1,
+        per_device_train_batch_size=per_device_train_batch_size,
+        gradient_accumulation_steps=gradient_accumulation_steps,
         lr_scheduler_type="constant",
         warmup_steps=0,
-        max_steps=STEPS,
+        max_steps=max_steps,
         logging_steps=1,
         logging_strategy="steps",
         log_level="error",
@@ -338,13 +348,15 @@ def _level1(
     trl_eps: float = EPS,
     trl_weight_decay: float = WEIGHT_DECAY,
     trl_clip: float = MAX_GRAD_NORM,
+    lr: float = LR,
+    ours_clip: float = MAX_GRAD_NORM,
 ) -> SimpleNamespace:
     ours_policy, ours_ref = _pair()
     trl_policy, trl_ref = _pair()
     add_fused_lm_head(trl_policy, outputs=("log_probs", "entropy", "mean_logits", "is_top1"))
     add_fused_lm_head(trl_ref)
-    ours = _our_trainer(ours_policy, ours_ref, tokenizer)
-    optimizer = _adamw(trl_policy, eps=trl_eps, weight_decay=trl_weight_decay)
+    ours = _our_trainer(ours_policy, ours_ref, tokenizer, max_grad_norm=ours_clip, lr=lr)
+    optimizer = _adamw(trl_policy, eps=trl_eps, weight_decay=trl_weight_decay, lr=lr)
     ours_init = _clone_weights(ours_policy)
     trl_init = _clone_weights(trl_policy)
     ours_losses: list[float] = []
@@ -383,22 +395,26 @@ def _level2(
     trl_eps: float = EPS,
     trl_weight_decay: float = WEIGHT_DECAY,
     trl_clip: float = MAX_GRAD_NORM,
+    lr: float = LR,
+    ours_clip: float = MAX_GRAD_NORM,
 ) -> SimpleNamespace:
     """``DPOTrainer.train()`` on the ordered sampler.
 
     The returned policy is ``trainer.model`` after ``train()`` returns.
+    ``DPOConfig.learning_rate`` matches the AdamW learning rate. The
+    scheduler would otherwise overwrite it.
     """
 
     ours_policy, ours_ref = _pair()
     trl_policy, trl_ref = _pair()
-    ours = _our_trainer(ours_policy, ours_ref, tokenizer)
+    ours = _our_trainer(ours_policy, ours_ref, tokenizer, max_grad_norm=ours_clip, lr=lr)
     trainer = _OrderedDPO(
         model=trl_policy,
         ref_model=trl_ref,
-        args=_dpo_config(output_dir, max_grad_norm=trl_clip),
+        args=_dpo_config(output_dir, max_grad_norm=trl_clip, lr=lr),
         train_dataset=Dataset.from_list(_rows()),
         processing_class=tokenizer,
-        optimizers=(_adamw(trl_policy, eps=trl_eps, weight_decay=trl_weight_decay), None),
+        optimizers=(_adamw(trl_policy, eps=trl_eps, weight_decay=trl_weight_decay, lr=lr), None),
     )
     ours_init = _clone_weights(ours_policy)
     trl_init = _clone_weights(trainer.model)
@@ -616,3 +632,101 @@ def test_a_tighter_max_grad_norm_exceeds_the_margin(tmp_path, level: str) -> Non
     assert _weight_gap(run.ours_policy, run.trl_policy) > WEIGHT_ATOL
     assert run.trl_clip == 1e-3
     assert run.ours_clip == MAX_GRAD_NORM
+
+
+def _first_batch_grad_norm(tokenizer: object, batch: dict[str, torch.Tensor]) -> float:
+    """L2 norm of the full-batch gradient, before clipping and before the step."""
+    policy, reference = _pair()
+    trainer = _our_trainer(policy, reference, tokenizer)
+    parts = _split(batch)
+    trainer.accumulate_micro_batch_gradients(
+        parts["chosen_ids"],
+        parts["chosen_attention_mask"],
+        parts["chosen_completion_mask"],
+        parts["rejected_ids"],
+        parts["rejected_attention_mask"],
+        parts["rejected_completion_mask"],
+        [BATCH],
+    )
+    grads = [
+        param.grad.detach().reshape(-1) for param in policy.parameters() if param.grad is not None
+    ]
+    assert grads
+    return float(torch.cat(grads).norm().item())
+
+
+def test_binding_clip_matches_on_both_sides(tmp_path) -> None:
+    """Both sides use a clip below the measured norm of the first batch.
+
+    ``max_grad_norm`` 1.0 does not bind on that batch: the measured norm
+    is smaller. Half of the measured norm does bind, and the weights then
+    differ from the 1.0 run. ``_assert_matched_hyperparameters`` requires
+    the clip to be 1.0, so this test checks the learning rate and the
+    clip itself.
+    """
+
+    tokenizer = tiny_tokenizer()
+    holder = _prepare(tokenizer, str(tmp_path / "hold"))
+    batches = _sequential_batches(holder)
+    measured = _first_batch_grad_norm(tokenizer, batches[0])
+    clip = measured / 2
+    assert measured < MAX_GRAD_NORM
+    assert 0 < clip < measured
+
+    tight = _level1(batches, tokenizer, trl_clip=clip, ours_clip=clip)
+    _assert_trajectory(tight.ours_losses, tight.trl_losses, tight.ours_policy, tight.trl_policy)
+    assert tight.ours_clip == clip
+    assert tight.trl_clip == clip
+    assert tight.ours_optimizer.param_groups[0]["lr"] == LR
+    assert tight.trl_optimizer.param_groups[0]["lr"] == LR
+    loose = _level1(batches, tokenizer)
+    assert _weight_gap(tight.ours_policy, loose.ours_policy) > WEIGHT_ATOL
+    assert _weight_gap(tight.trl_policy, loose.trl_policy) > WEIGHT_ATOL
+
+    trained = _level2(tokenizer, str(tmp_path / "train"), trl_clip=clip, ours_clip=clip)
+    assert trained.trainer.state.global_step == STEPS
+    _assert_trajectory(
+        trained.ours_losses, trained.trl_losses, trained.ours_policy, trained.trl_policy
+    )
+    assert trained.ours_clip == clip
+    assert trained.trl_clip == clip
+    assert _weight_gap(tight.ours_policy, trained.ours_policy) <= WEIGHT_ATOL
+    assert _weight_gap(tight.trl_policy, trained.trl_policy) <= WEIGHT_ATOL
+
+
+def test_higher_learning_rate_matches_and_moves_more(tmp_path) -> None:
+    """Learning rate 1e-3 on both sides. The 2e-5 step-31 loss is the baseline.
+
+    At 2e-5, step 0 is 6.93147182464599609375e-01 and step 31 is
+    6.83543384075164794922e-01. Those two values are already recorded in
+    this file. This test does not pin the 1e-3 losses. Each side's span
+    from step 0 has to exceed that 2e-5 movement, and the two sides stay
+    inside the 1e-6 margin. ``_assert_matched_hyperparameters`` requires
+    learning rate 2e-5, so it is not called.
+    """
+
+    higher = 1e-3
+    baseline = abs(6.93147182464599609375e-01 - 6.83543384075164794922e-01)
+    tokenizer = tiny_tokenizer()
+    holder = _prepare(tokenizer, str(tmp_path / "hold"))
+    batches = _sequential_batches(holder)
+    level1 = _level1(batches, tokenizer, lr=higher)
+    assert all(math.isfinite(value) for value in level1.ours_losses)
+    assert all(math.isfinite(value) for value in level1.trl_losses)
+    _assert_trajectory(level1.ours_losses, level1.trl_losses, level1.ours_policy, level1.trl_policy)
+    ours_span = max(abs(value - level1.ours_losses[0]) for value in level1.ours_losses)
+    trl_span = max(abs(value - level1.trl_losses[0]) for value in level1.trl_losses)
+    assert ours_span > baseline
+    assert trl_span > baseline
+    assert level1.ours_optimizer.param_groups[0]["lr"] == higher
+    assert level1.trl_optimizer.param_groups[0]["lr"] == higher
+
+    level2 = _level2(tokenizer, str(tmp_path / "train"), lr=higher)
+    assert level2.trainer.state.global_step == STEPS
+    assert all(math.isfinite(value) for value in level2.trl_losses)
+    _assert_trajectory(level2.ours_losses, level2.trl_losses, level2.ours_policy, level2.trl_policy)
+    assert level2.ours_optimizer.param_groups[0]["lr"] == higher
+    assert level2.trl_optimizer.param_groups[0]["lr"] == higher
+    rates = [row["learning_rate"] for row in level2.trainer.state.log_history if "loss" in row]
+    assert rates
+    assert all(rate == higher for rate in rates)
