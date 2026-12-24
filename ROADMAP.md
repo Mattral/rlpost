@@ -641,6 +641,7 @@ here is a result. S0.6f is optional and does not change the order of S0.6b–e.
     was 0.0173. That figure stays the S0.6a result. S0.6f records a new bf16
     tolerance for the logsumexp gather, and the peak-memory difference against
     this gather. Those two numbers are not measured yet.
+  - 2026-12-23. The implementation is S1.2c-1. This item stays open. Not started.
 
 ### [x] S0.7 Classic RLHF edge-case tests
 Cover:
@@ -2403,6 +2404,8 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-22. Split into S1.2a (CPU loss-trajectory parity), S1.2b
     (evaluation generation), and S1.2c (the harness). This heading is
     not the work list anymore.
+  - 2026-12-23. S1.2c is split into S1.2c-1, S1.2c-2, and S1.2c-3.
+    Each is its own PR.
 
 ### [x] S1.2a CPU loss-trajectory parity
 - Branch: `test/S1.2a-dpo-loss-trajectory`.
@@ -2465,20 +2468,89 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     margin. This is algorithm equivalence on `tiny_lm`. It is not the
     Qwen measurement named under S1.3b.
 
-### [ ] S1.2b Evaluation generation
+### [x] S1.2b Evaluation generation
+- Branch: `feat/S1.2b-eval-generation`.
 - Held-out completions use Hugging Face `generate` with the KV cache on (`use_cache` true). `generate_rollout` still forwards the whole prefix at every new token.
 - A test on `tiny_lm` must show the greedy token ids from that `generate` call match the rollout path's greedy tokens. Greedy on the rollout path is argmax of the next-token logits, with temperature scaling and nucleus sampling off.
 - Notes:
   - 2026-12-22. Moved out of S1.2. Not implemented.
+  - 2026-12-23. Started. The generation function is not in the split commit.
+  - 2026-12-23. `generate_completions` is in `src/rlpost/generate.py`.
+    The CLI does not call it. CPU, fp32, `tiny_causal_lm` seed 0
+    unless noted, transformers 5.22.0, torch 2.15.0+cpu. Nothing
+    is downloaded. `generate` is `do_sample` false, `num_beams` 1,
+    `use_cache` true, `repetition_penalty` 1. The comparison is
+    `generate_rollout` with argmax in place of `torch.multinomial`.
+    Temperature is 1 and `top_p` is 1, so the logits are not scaled
+    and the nucleus is off. The rollout still forwards the whole
+    prefix and passes `padding_attention`.
+    Prompts `[4, 5, 6, 7, 8]`, `[9, 10, 11]`, and
+    `[12, 13, 14, 15, 16, 17, 18]`, left-padded, pad 0. The model
+    config eos was set to 1. The call passes eos 2. EOS is forced
+    when 0 and 2 new tokens have already been written on the first
+    two rows. Both paths return `(2,)`, `(60, 87, 2)`, and
+    `(35, 124, 18, 32, 53, 109)`. The raw `generate` tensor pads
+    the finished rows with 0. Those pads are not returned. Passing
+    eos 1 does not pad the row out after the forced 2.
+    On the natural steps of that run the smallest top-1/top-2
+    margin is 0.0028256773948669434, row 2 step 5, ids 109 and 27.
+    Tokens still match. The same prompts with no forced EOS, 8
+    steps, also match. The smallest margin there is
+    0.0008032619953155518. The test does not use either margin as
+    a tolerance. A mismatch fails and reports the margin at that
+    step.
+    Prompt `[0, 7, 20, 21, 22]` uses the pad id as a real token,
+    beside `[9, 10, 11]`. With the explicit mask the completions
+    are `(85, 68, 70)` and `(60, 87, 99)`. Without the mask,
+    `generate` infers padding from `id != pad_token_id` and the
+    first completion is `(85, 68, 79)`. The third token changes.
+    The test fails if the mask argument is removed.
+    Prompt `[4, 5, 6]` generated alone matches the same prompt
+    left-padded in a batch with a longer row and a shorter row.
+    That model is seed 1. Six new tokens:
+    `(78, 36, 40, 127, 98, 75)`.
+    On the word-level tokenizer, generation eos `[1, 2]` resolves
+    to 2, the `<turn>` id. `tokenizer.eos_token_id` is 1. A chat
+    batch with unequal lengths matches the same ids passed as
+    `prompt_ids`.
+    bf16 generation is not measured. The L4 pilot records it.
+    This result is fp32 only. The test file is not marked slow.
+    `.venv`, Python 3.12.3: 343 passed, 6 deselected, 146.80s.
+    Ruff check and ruff format check passed.
+  - 2026-12-23. Decoding kwargs are passed on every call. Hugging Face
+    fills an unset field from `model.generation_config` before it
+    applies kwargs. The call passes `do_sample` false,
+    `repetition_penalty` 1.0, `temperature` 1.0, `top_p` 1.0,
+    `top_k` null, `num_beams` 1, `use_cache` true, `max_new_tokens`,
+    and the caller pad and eos ids. The function returns that dict
+    with the rows. It does not write `run.json`.
+    A `tiny_lm` whose `generation_config` sets `repetition_penalty`
+    1.3, `do_sample` true, `temperature` 0.7, `top_p` 0.8, and
+    `top_k` 20 still matches the rollout argmax. The same prompts,
+    generated without those kwargs at torch seed 0, do not. Leaving
+    `repetition_penalty` 1.3 in force and passing `do_sample` false
+    changes the third row from `(35, 124, 18, 32, 53, 109)` to
+    `(35, 124, 70, 62, 92, 18)`. Temperature, top-p, and top-k apply
+    only when sampling is on. The repetition penalty applies to
+    greedy as well.
+    Each row carries `ended_with_eos` or
+    `truncated_at_max_new_tokens`. The last kept token decides. EOS
+    on the final allowed step is `ended_with_eos`.
+    The L4 pilot must compare cached and uncached greedy tokens in
+    bf16 and report the mismatch rate. Before that pilot, open
+    `generation_config.json` for `Qwen/Qwen2.5-0.5B-Instruct` at
+    `7ae557604adf67be50417f59c2c2f167def9a775` and record its values.
+    The pre-registration must define how truncated rows are scored.
+    `docs/PREREGISTRATION.md` is not edited here. It stays a draft.
+    The pilot has not been run.
+    `.venv`, Python 3.12.3: 346 passed, 6 deselected, 153.45s.
+    Ruff check and ruff format check passed.
 
-### [ ] S1.2c Harness
-- One run config trains our DPO or TRL's DPO on the same model SHA, the same dataset slice, and the same seed.
-- One JSON per run under `benchmarks/results/`: git SHA and dirty flag, package versions, GPU, dtype, model ids, data slice, seeds, full config, per-step and final metrics.
-- With `--device cuda`, the run fails when `provenance.device` is not `cuda`.
-- Resumable. A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) run the same config. A plotting script reads JSON only.
+### [-] S1.2c Harness
+- Split on 2026-12-23 into S1.2c-1, S1.2c-2, and S1.2c-3. Each is its own PR. The work list is those three items. The notes stay here.
 - Notes:
   - 2026-12-22. Moved out of S1.2. Not implemented. The earlier harness notes stay on S1.2.
-  - 2026-12-23. Prerequisites, not implemented.
+  - 2026-12-23. Prerequisites, not implemented. The text below is the record of that day. The work list is S1.2c-1, S1.2c-2, and S1.2c-3.
     (a) Micro-batching with `gradient_accumulation_steps`. The field
     is explicit and validated, with code and a test, plus a parity
     test against TRL's loss normalisation under accumulation. There
@@ -2499,6 +2571,31 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     `train_sampling_strategy` stays `"random"` and is not what orders
     the rows.
 
+### [ ] S1.2c-1 gather_logprobs memory fix
+- Depends on: S0.6a. This is the S0.6f work. Its own PR. Not this branch.
+- Inside `gather_logprobs`, upcast the shifted logits to fp32 and return `gathered_logit - logsumexp` over the vocabulary. Do not materialize the `[B, T-1, V]` log-probability tensor.
+- Re-measure the bf16 tolerance against the fp32 gather, and record the peak memory difference on the tiny model (2 layers, hidden 32, vocab 128).
+- Notes:
+  - 2026-12-23. Not implemented. `gather_logprobs` still calls `F.log_softmax` on the shifted logits and gathers, which builds `[B, T-1, V]`. For 64 sequences, 512 tokens, and vocab 151936, fp32, the `[B, T, V]` logits are 19914555392 bytes, which is 18.546875 GiB and 19.914555392 GB. The shifted tensor is 19875659776 bytes. That is the product of those dimensions and 4 bytes per element. The tensor was not allocated. The ~20 GB figure is that product, rounded. The live peak is still unmeasured, including the tiny-model peak in the S0.6f notes.
+
+### [ ] S1.2c-2 gradient accumulation
+- Depends on: S1.2a. Its own PR. Not this branch.
+- `gradient_accumulation_steps` is an explicit validated field, with the training code that reads it and a test. There is no such field in `src/` today. S1.2a uses accumulation 1, where Trainer's division and `Accelerator.backward`'s division are both by 1.
+- Parity against TRL 1.17.1's loss scaling at accumulation 2 and accumulation 4. Equal-size micro-batches and ragged micro-batches. The gaps are measured on those runs. They are not assumed from the accumulation-1 result.
+- Extend `tests/test_s1_2a_dpo_trajectory.py` with two more matched runs, both sides on the same setting. (a) `max_grad_norm` binds: the clip is below the measured gradient norm of that run. (b) A higher learning rate, where the loss moves substantially across the steps. S1.2a's learning rate is 2e-5. At that rate the step-0 loss is 6.93147182464599609375e-01 and the step-31 loss is 6.83543384075164794922e-01.
+- Notes:
+  - 2026-12-23. Not implemented. On the S1.2a matched run, `max_grad_norm` 1.0 is the clip and the failure check uses 1e-3, which moves the loss. A matched run where the clip is below the measured gradient norm is still open. The higher learning rate is still open. Accumulation above 1 is still open.
+
+### [ ] S1.2c-3 Harness
+- Depends on: S1.2a, S1.2b, S1.2c-1, and S1.2c-2. Its own PR. Not this branch.
+- One run config trains our DPO or TRL's DPO on the same model SHA, the same dataset slice, and the same seed.
+- One JSON per run under `benchmarks/results/`: git SHA and dirty flag, package versions, GPU, dtype, model ids, data slice, seeds, full config, per-step and final metrics.
+- With `--device cuda`, the run fails when `provenance.device` is not `cuda`.
+- Resumable. A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) run the same config. A plotting script reads JSON only.
+- Both trainers use one data order. S1.2a overrides TRL's sampler with `SequentialSampler`. `train_sampling_strategy` stays `"random"` and is not what orders the rows.
+- Notes:
+  - 2026-12-23. Moved out of S1.2c. Not implemented. The earlier harness notes stay on S1.2.
+
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
 - CPU-tested on a tiny model.
@@ -2514,6 +2611,8 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-22. The field, the dev-last carve, and the CPU test are in this PR. The pilot has not been run. `dev_size` 1000 is `PROPOSED, owner approves` in `docs/PREREGISTRATION.md`. The preregistration stays a draft. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves` until the S1.2 CPU test on `tiny_lm` measures our scalar DPO loss against TRL 1.17.1.
   - 2026-12-23. S1.2a measured that trajectory. The claim-2 tolerance of 1e-4 stays `PROPOSED, owner approves`. The pilot has not been run.
   - 2026-12-23. The CPU `tiny_lm` result shows algorithm equivalence only. The ours-vs-TRL scalar-loss gap must also be measured on Qwen2.5-0.5B on the L4, same batches, fp32, 32 steps. The 1e-4 tolerance comes from that measurement. It stays `PROPOSED, owner approves`. The pilot has not been run.
+  - 2026-12-23. S1.2b greedy generation is measured on CPU in fp32 only. bf16 generation on the L4 is not measured. The pilot records it. The pilot has not been run.
+  - 2026-12-23. The pilot compares cached and uncached greedy tokens in bf16 and reports the mismatch rate. Before the pilot, open `generation_config.json` on the pinned Qwen revision `7ae557604adf67be50417f59c2c2f167def9a775` and record its values. The pre-registration must define how truncated rows are scored. `docs/PREREGISTRATION.md` is not edited here. It stays a draft. The pilot has not been run.
 
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
@@ -2643,3 +2742,6 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-22 · S1.2 · Split into S1.2a (CPU loss-trajectory parity), S1.2b (evaluation generation), and S1.2c (the harness). · 38a0cfc
 - 2026-12-23 · S1.2a · 32-step tiny_lm loss trajectory matches TRL 1.17.1. The gap does not grow. 1e-6 is the proposed margin. 1e-4 stays proposed. 331 passed. · fe4690e
 - 2026-12-23 · S1.2a · Level 2 is the same trajectory as level 1. global_step is 32. eps and max_grad_norm move the loss past 1e-6 on both levels. weight decay 0 does not, so the matched run asserts the optimizer fields. The tiny_lm result is algorithm equivalence. The 1e-4 line waits on the Qwen L4 measurement. 336 passed. · 1d22644
+- 2026-12-23 · S1.2c · Split into S1.2c-1 (gather_logprobs memory), S1.2c-2 (gradient accumulation), and S1.2c-3 (the harness). Each is its own PR. · 59b16d7
+- 2026-12-23 · S1.2b · Greedy generate matches the uncached rollout argmax on tiny_lm. The attention mask is explicit. bf16 is not measured. 343 passed. · ad1476c
+- 2026-12-23 · S1.2b · Decoding settings are passed on every call and do not follow the checkpoint generation_config. Each row is ended_with_eos or truncated_at_max_new_tokens. 346 passed. · 91f43de
