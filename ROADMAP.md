@@ -2553,6 +2553,8 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-22. Moved out of S1.2. Not implemented. The earlier harness notes stay on S1.2.
   - 2026-12-23. Prerequisites, not implemented. The text below is the record of that day. The work list is S1.2c-1, S1.2c-2, and S1.2c-3.
   - 2026-12-24. S1.2c-1 is closed. S1.2c-2 is done. S1.2c-3 is not started.
+  - 2026-12-24. S1.2c-3 is split into S1.2c-3a and S1.2c-3b. Each is its own PR. The work list is those two items. The notes stay here.
+  - 2026-12-24. S1.2c-3a is done. S1.2c-3b is not started.
     (a) Micro-batching with `gradient_accumulation_steps`. The field
     is explicit and validated, with code and a test, plus a parity
     test against TRL's loss normalisation under accumulation. There
@@ -2586,7 +2588,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 ### [x] S1.2c-2 gradient accumulation
 - Depends on: S1.2a.
 - `gradient_accumulation_steps` is an int >= 1 on `OptimizationConfig`, default 1. `run-dpo` reads it and splits one optimizer batch into that many equal row slices. Each micro-loss is scaled by `micro_count / batch_count`, the clip runs once after the sum, and AdamW steps once. `step_count`, checkpoints, and resume count optimizer steps. `train-sft`, `train-reward`, and `run-ppo` raise when the value is greater than 1.
-- Equal sizes at accumulation 2 and 4 match one full batch and match TRL 1.17.1 within 1e-6. Ragged sizes are not a training run. The harness raises unless the micro-batch size divides the optimizer batch. Ours stays the pair-weighted mean where TRL's 1/N weighting differs.
+- Equal sizes at accumulation 2 and 4 match one full batch and match TRL 1.17.1 within 1e-6. Ragged sizes are not a training run. `run_dpo_training` calls `equal_micro_batch_sizes` before the seed, and `train_token_step` calls it on the tensor batch. `run-dpo` reaches that raise. A count that does not divide the optimizer batch raises. S1.2c-3 is not the enforcer. Ours stays the pair-weighted mean where TRL's 1/N weighting differs.
 - `tests/test_s1_2a_dpo_trajectory.py` has two more matched runs, both sides on the same setting. (a) `max_grad_norm` is half the measured unclipped norm of the first batch, which is below 1.0, so the S1.2a clip does not bind and this one does. (b) Learning rate 1e-3. The loss span exceeds the 2e-5 movement. At 2e-5 the step-0 loss is 6.93147182464599609375e-01 and the step-31 loss is 6.83543384075164794922e-01.
 - Notes:
   - 2026-12-23. Not implemented. On the S1.2a matched run, `max_grad_norm` 1.0 is the clip and the failure check uses 1e-3, which moves the loss. A matched run where the clip is below the measured gradient norm is still open. The higher learning rate is still open. Accumulation above 1 is still open.
@@ -2594,16 +2596,32 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-24. Done on CPU, fp32, `tiny_lm`. TRL 1.17.1 `DPOTrainer.loss_is_scaled_for_ga` is False. `compute_loss` ignores `num_items_in_batch`. DPO batches have no `labels`, so that argument stays None. `Trainer.training_step` divides the micro-mean by `current_gradient_accumulation_steps`, the number of micro-batches in the window, including a short last window. Accelerate's accumulation is forced to 1, so `backward` does not divide again. For equal sizes, `micro_count / batch_count` is 1/N, the same factor. The logged `loss` is the sum of those divided micro-means over one optimizer step, which is the full-batch mean. Eight rows, micro-batch 2, accumulation 3: the recorded window lengths are 3, 3, 3, 1.
   - 2026-12-24. Ragged 3+3+2 and 5+3 are slices of one collated 8-pair batch. Ours matches that full-batch mean within 1e-6 on the loss and the gradient. TRL's gradient gap against its own full-batch mean is above 1e-3. With a reference that is not a copy of the policy, TRL's loss gap is above 1e-4. With a frozen copy every pair loss is ln 2, so TRL's scalar loss still matches and the gradient does not. The pair-weighted scale was not changed to copy the 1/N weighting. `run_dpo_training` and `train_token_step` raise when the count does not divide the batch. The registered run uses batch 32, 32 steps, over the 1,024-row slice, so the micro-batch size must divide 32. It is chosen from the first L4 measurement. This PR does not choose it.
   - 2026-12-24. The two S1.2a extensions are in, both sides, accumulation 1. The first-batch unclipped norm is below 1.0. The matched clip is half of that measured norm, and the weights differ from the 1.0 run. Learning rate 1e-3 stays finite, matches within 1e-6, and each side's loss span exceeds the 2e-5 movement. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 359 passed, 6 deselected in 164.81s. Ruff check and ruff format check passed. Qwen on the L4, bf16, and the 1e-4 claim line are not this result.
+  - 2026-12-24. Clipping once after the sum matches an N=1 step within 1e-6. Clipping each micro-batch does not: the test asserts a gradient gap above 1e-3 and a weight gap above 1e-5 against that N=1 step. `train_token_step` does not clip per micro-batch.
 
-### [ ] S1.2c-3 Harness
-- Depends on: S1.2a, S1.2b, S1.2c-1, and S1.2c-2. Its own PR. Not this branch.
-- One run config trains our DPO or TRL's DPO on the same model SHA, the same dataset slice, and the same seed.
-- One JSON per run under `benchmarks/results/`: git SHA and dirty flag, package versions, GPU, dtype, model ids, data slice, seeds, full config, per-step and final metrics.
-- With `--device cuda`, the run fails when `provenance.device` is not `cuda`.
-- Resumable. A Colab notebook (Drive checkpoints) and a Modal script (volume checkpoints) run the same config. A plotting script reads JSON only.
-- Both trainers use one data order. S1.2a overrides TRL's sampler with `SequentialSampler`. `train_sampling_strategy` stays `"random"` and is not what orders the rows.
+### [-] S1.2c-3 Harness
+- Split on 2026-12-24 into S1.2c-3a and S1.2c-3b. Each is its own PR. The work list is those two items. The notes stay here.
 - Notes:
   - 2026-12-23. Moved out of S1.2c. Not implemented. The earlier harness notes stay on S1.2.
+  - 2026-12-24. Split. S1.2c-3a is the dpo-compare runner. S1.2c-3b is the Modal wrapper. The divisibility raise for DPO accumulation is already in `run_dpo_training` and `train_token_step`. It does not wait on this harness.
+
+### [x] S1.2c-3a dpo-compare runner
+- Depends on: S1.2a, S1.2b, S1.2c-1, and S1.2c-2. Branch `feat/S1.2c-3a-dpo-compare`.
+- One YAML spec, `extra=forbid`, runs our DPO or TRL 1.17.1 DPO. The fields are the trainer, model id and revision, dataset id and revision, slice, held-out, and dev sizes, seed, `max_length`, `max_prompt_length`, `truncation_mode` (`keep_start`), constant learning rate, Adam betas and eps, weight decay, clip, beta, steps, micro-batch size, gradient accumulation, device, dtype, output dir, and checkpoint dir. Each field is read by the runner. TRL 1.17.1 `DPOConfig` has no `max_prompt_length`. The runner enforces that cap itself.
+- The optimizer batch is `micro_batch_size * gradient_accumulation_steps`. `micro_batch_size` must divide that batch. The train slice length must be a multiple of that batch so both trainers walk the same sequential rows.
+- Both runners write one `run.json` schema: spec hash, git SHA and dirty flag, versions, resolved ids, generation settings, per-step losses, final weights path, training wall-clock, peak CUDA memory, `provenance.device`, loader drop counts, `max_length`, `max_prompt_length`, `truncation_mode`, `dpo_config`, and the micro-batch settings. `dpo_config` is null for our trainer and the effective `DPOConfig` for TRL. `device=cuda` fails unless `provenance.device` is `cuda:0`. `measure_train` times the optimizer loop only. Model load, dataset preparation, and tokenization stay outside that call.
+- Token identity is checked before a training change. A row that would be truncated raises before either trainer. Reference is a frozen copy. Dropout is off. Data order is sequential. The CPU parity spec is fp32.
+- No Modal and no evaluation in this item.
+- Notes:
+  - 2026-12-24. In progress. Not implemented.
+  - 2026-12-24. Done on CPU, fp32, a local tiny Llama. TRL 1.17.1 `DPOTrainer._prepare_dataset` tokenizes the rows. A conversational row uses the chat template, with `add_generation_prompt` only on the prompt, and both completions start at the shorter common prefix. A raw HH string is plain text: `extract_prompt` splits it and the trainer appends `eos_token`. `_prepare_dataset` does not skip a dataset that already has `prompt_ids`. On the local HH rows the parsed messages match our ids token for token. The raw strings do not. The runner feeds TRL the parsed messages. Our tokenizer is unchanged. Both sides use a frozen copy of the policy, dropout off, and a sequential walk. The two specs differ only in `trainer`. Eight steps, micro-batch 2, accumulation 2. Losses and final weights match within 1e-6. `device=cuda` fails unless `provenance.device` is `cuda:0`. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 368 passed, 7 deselected in 215.91s. Ruff check and ruff format check passed. The slow Qwen token check was not run. Qwen on the L4, bf16, and the 1e-4 claim line are not this result.
+  - 2026-12-24. The slow Qwen check ran. Tokenizer only, revision `7ae557604adf67be50417f59c2c2f167def9a775`, no weights. Eight parsed rows of `harmless-base/train.jsonl.gz` at the pinned HH revision. Prompt, chosen, and rejected ids match on every row. Lengths, prompt/chosen/rejected: 207/10/4, 122/6/12, 54/18/150, 116/15/22, 37/17/102, 66/51/69, 37/39/11, 193/6/20. The prompt includes the default system turn, and each turn-ending eos is followed by a newline, on both sides. The feed stays the parsed messages. Our tokenizer is unchanged. TRL 1.17.1 `DPOConfig.max_length` defaults to 1024 and `truncation_mode` defaults to `keep_start`, which keeps the start of the sequence. `keep_end` is deprecated. `DPOConfig` has no `max_prompt_length`. The spec sets `max_length`, `max_prompt_length`, and `truncation_mode`. Both runners raise before the loop when a row would be shortened or a prompt fills `max_prompt_length`. A TRL `run.json` stores `DPOConfig.to_dict()` after `__post_init__`. Ours stores `dpo_config` null. `measure_train` times the optimizer loop only. Model load, dataset preparation, and tokenization stay outside it. On CUDA it synchronizes, resets the peak, and reads `max_memory_allocated`. On CPU the peak is null and no CUDA API is called. The sequential walk does not order rows by the seed. The loader shuffle uses the seed once, then both trainers walk that slice in order. With a fixed init and dropout off, three seeds repeat the same training walk. A later PR adds `data_order`, `sequential` or `seeded_permutation`, so one function builds the order and both trainers consume it. That field is not in this spec. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 370 passed, 7 deselected in 154.20s. Ruff check and ruff format check passed. The slow test passed in 6.99s. Qwen on the L4, bf16, and the 1e-4 claim line are not this result.
+
+### [ ] S1.2c-3b Modal wrapper
+- Depends on: S1.2c-3a. Its own PR. Not this branch.
+- `scripts/modal_run.py` runs the S1.2c-3a spec. A caching Volume holds the checkpoint dir. The run has a timeout and resumes from that checkpoint.
+- No Colab notebook and no plotting script in this item. Those stay later.
+- Notes:
+  - 2026-12-24. Not started. The runner it wraps is S1.2c-3a.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -2756,3 +2774,6 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-23 · S1.2b · Decoding settings are passed on every call and do not follow the checkpoint generation_config. Each row is ended_with_eos or truncated_at_max_new_tokens. 346 passed. · 91f43de
 - 2026-12-24 · S1.2c-1 · Closed. fp32 logsumexp did not clear the 10% kill line and was reverted. `gather_logprobs` still calls `F.log_softmax`. The JSON is sizing data, not a benchmark. PPO costs are recorded for S1.2c-2. The 25.08 GB B=8 figure is an unrun estimate. · #42
 - 2026-12-24 · S1.2c-2 · DPO accumulates equal micro-batches, clips once, and matches the full-batch mean. TRL's ragged 1/N gap is recorded, not copied. 359 passed. · #43
+- 2026-12-24 · S1.2c-3 · Split into S1.2c-3a (dpo-compare runner) and S1.2c-3b (Modal wrapper). Each is its own PR. · 9ec808d
+- 2026-12-24 · S1.2c-3a · One YAML spec runs our DPO or TRL 1.17.1. Parsed HH messages match our token ids. Raw strings do not. CPU fp32, 8 steps, losses and weights within 1e-6. 368 passed. · #44
+- 2026-12-24 · S1.2c-3a · Qwen tokenizer ids match on eight HH rows. The spec sets truncation, and both runners time only the train loop. · #44
