@@ -2774,4 +2774,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-24 · S1.2c-1 · Closed. fp32 logsumexp did not clear the 10% kill line and was reverted. `gather_logprobs` still calls `F.log_softmax`. The JSON is sizing data, not a benchmark. PPO costs are recorded for S1.2c-2. The 25.08 GB B=8 figure is an unrun estimate. · #42
 - 2026-12-24 · S1.2c-2 · DPO accumulates equal micro-batches, clips once, and matches the full-batch mean. TRL's ragged 1/N gap is recorded, not copied. 359 passed. · #43
 - 2026-12-24 · S1.2c-3 · Split into S1.2c-3a (dpo-compare runner) and S1.2c-3b (Modal wrapper). Each is its own PR. · 9ec808d
-- 2026-12-24 · S1.2c-3a · One YAML spec runs our DPO or TRL 1.17.1. Parsed HH messages match our token ids. Raw strings do not. CPU fp32, 8 steps, losses and weights within 1e-6. 368 passed. · 76ce860, 9f20ed0
+- 2026-12-24 · S1.2c-3a · One YAML spec runs our DPO or TRL 1.17.1. Parsed HH messages match our token ids. Raw strings do not. CPU fp32, 8 steps, losses and weights within 1e-6. 368 passed. · #44
