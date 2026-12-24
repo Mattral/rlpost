@@ -7,20 +7,23 @@ string ids differ from ours. The parsed messages match token for token.
 The runner feeds TRL the messages. It does not change our tokenizer.
 
 The 8-step parity uses the S1.2a absolute and relative margins. The
-specs differ only in ``trainer``.
+specs differ only in ``trainer``. ``data_order`` defaults to
+``sequential``. ``seeded_permutation`` is a second matched run.
 
 The slow test loads the pinned Qwen tokenizer only, no weights, and
-compares eight parsed HH rows. A mismatch names the first differing
-index and the decoded tokens.
+compares a seeded sample from each of the four HH train files. A
+mismatch names the first differing index and the decoded tokens.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import random
 import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 import torch
 import yaml
@@ -29,18 +32,26 @@ from tests.hf_fixtures import FAKE_SHA, HH_ROWS, save_tiny_hf, tiny_tokenizer
 from tests.test_s1_2a_dpo_trajectory import LOSS_ATOL, REL_ATOL, WEIGHT_ATOL
 from transformers import AutoModelForCausalLM
 
+from rlpost.batching import chat_pairs
 from rlpost.config import HH_RLHF_DATASET, HH_RLHF_REVISION
 from rlpost.dataset import PreferenceRow, parse_hh_transcript
 from rlpost.dpo_compare import (
+    CARVE_SEED,
+    TIMED_REGION,
+    TRAINING_CHECKPOINT_NAME,
     DPOCompareSpec,
     generation_record,
+    loader_config,
     measure_train,
     optimizer_batch_size,
     optimizer_kwargs,
     our_token_ids,
+    pad_prepared_rows,
+    prepare_row,
     require_cuda0,
     require_micro_divides,
     require_no_truncation,
+    row_order,
     run_dpo_compare,
     sequential_row_indexes,
     spec_hash,
@@ -147,6 +158,7 @@ def _assert_row_ids(tokenizer: object, row: PreferenceRow) -> None:
 def test_spec_rejects_unknown_keys_and_bad_values(tmp_path: Path) -> None:
     spec = _write_spec(tmp_path)
     assert spec.trainer == "ours"
+    assert spec.data_order == "sequential"
     assert spec.betas == (0.9, 0.999)
     assert spec_hash(spec) == spec_hash(DPOCompareSpec.from_yaml(tmp_path / "spec.yaml"))
 
@@ -184,6 +196,8 @@ def test_spec_rejects_unknown_keys_and_bad_values(tmp_path: Path) -> None:
         ("max_prompt_length", 0),
         ("max_prompt_length", True),
         ("truncation_mode", "keep_end"),
+        ("data_order", "shuffle"),
+        ("data_order", True),
     ):
         payload = _spec_dict(tmp_path / key)
         payload[key] = value
@@ -226,6 +240,7 @@ def test_every_spec_field_is_read(tmp_path: Path) -> None:
         micro_batch_size=3,
         gradient_accumulation_steps=2,
         dtype="bfloat16",
+        data_order="seeded_permutation",
     )
     config = training_config_from_spec(spec)
     trl = trl_config_from_spec(spec)
@@ -239,6 +254,9 @@ def test_every_spec_field_is_read(tmp_path: Path) -> None:
     assert config.dataset.held_out_size == 1
     assert config.dataset.dev_size == 2
     assert config.seed == 11
+    assert loader_config(spec).seed == CARVE_SEED
+    assert spec.data_order == "seeded_permutation"
+    assert row_order(8, spec.seed, spec.data_order) != list(range(8))
     assert config.dataset.max_seq_length == 48
     assert config.dataset.batch_size == 6
     assert config.optimization.learning_rate == 3e-4
@@ -435,6 +453,10 @@ def test_both_runners_match_on_one_spec(tmp_path: Path) -> None:
         assert payload["max_length"] == 64
         assert payload["max_prompt_length"] == 32
         assert payload["truncation_mode"] == "keep_start"
+        assert payload["data_order"] == "sequential"
+        assert payload["seed"] == 0
+        assert payload["timed_region"] == TIMED_REGION
+        assert payload["dataset"]["seed"] == CARVE_SEED
         assert payload["model_revision"] == FAKE_SHA
         assert payload["dataset_revision"] == FAKE_SHA
         assert payload["provenance"]["device"] == "cpu"
@@ -467,12 +489,200 @@ def test_both_runners_match_on_one_spec(tmp_path: Path) -> None:
     assert ours_json["generation"]["pad_token_id"] == trl_json["generation"]["pad_token_id"]
 
 
+def test_pad_matches_chat_pairs() -> None:
+    tokenizer = tiny_tokenizer()
+    rows = _parsed_rows()[:4]
+    prepared = tuple(prepare_row(tokenizer, row, max_length=64) for row in rows)
+    padded = pad_prepared_rows(prepared, tokenizer.pad_token_id)
+    collated = chat_pairs(tokenizer, max_length=64, pad_token_id=tokenizer.pad_token_id)(rows)
+    assert padded.keys() == collated.keys()
+    for key in collated:
+        assert torch.equal(padded[key], collated[key])
+
+
+def test_row_order_is_a_bijection_and_does_not_touch_the_global_rng() -> None:
+    python_state = random.getstate()
+    numpy_state = np.random.get_state()
+    torch_state = torch.get_rng_state().clone()
+    first = row_order(8, 0, "seeded_permutation")
+    again = row_order(8, 0, "seeded_permutation")
+    other = row_order(8, 1, "seeded_permutation")
+    sequential = row_order(8, 0, "sequential")
+    sequential_other = row_order(8, 1, "sequential")
+    assert random.getstate() == python_state
+    assert numpy_state[0] == np.random.get_state()[0]
+    assert np.array_equal(numpy_state[1], np.random.get_state()[1])
+    assert numpy_state[2:] == np.random.get_state()[2:]
+    assert torch.equal(torch_state, torch.get_rng_state())
+    assert first == again
+    assert first != other
+    assert sorted(first) == list(range(8))
+    assert len(set(first)) == 8
+    assert sequential == sequential_other == list(range(8))
+    with pytest.raises(ValueError, match="data_order"):
+        row_order(4, 0, "shuffle")
+
+
+def _copy_spec(spec: DPOCompareSpec, root: Path, name: str, **updates: object) -> DPOCompareSpec:
+    return spec.model_copy(
+        update={
+            "output_dir": str(root / name / "out"),
+            "checkpoint_dir": str(root / name / "ckpt"),
+            **updates,
+        }
+    )
+
+
+def _load_training_checkpoint(spec: DPOCompareSpec) -> dict[str, object]:
+    path = Path(spec.checkpoint_dir) / TRAINING_CHECKPOINT_NAME
+    return torch.load(path, map_location="cpu", weights_only=True)
+
+
+def _weights_equal(left: dict[str, object], right: dict[str, object]) -> None:
+    for name in ("policy", "reference"):
+        left_model = left["models"][name]
+        right_model = right["models"][name]
+        assert left_model.keys() == right_model.keys()
+        for key in left_model:
+            assert torch.equal(left_model[key], right_model[key]), name
+
+
+def test_seeded_permutation_matches_trl(tmp_path: Path) -> None:
+    root = tmp_path / "perm"
+    root.mkdir()
+    ours = _write_spec(root, data_order="seeded_permutation", seed=1)
+    trl = ours.model_copy(update={"trainer": "trl"})
+    rows = _rows()
+    ours_payload = run_dpo_compare(ours, rows=rows)
+    shutil.copytree(root / "ckpt", root / "ours-ckpt")
+    trl_payload = run_dpo_compare(trl, rows=rows)
+    assert ours_payload["data_order"] == trl_payload["data_order"] == "seeded_permutation"
+    assert ours_payload["seed"] == trl_payload["seed"] == 1
+    assert ours_payload["timed_region"] == trl_payload["timed_region"] == TIMED_REGION
+    assert len(ours_payload["losses"]) == len(trl_payload["losses"]) == 8
+    absolute, relative = _gap(ours_payload["losses"], trl_payload["losses"])
+    assert absolute <= LOSS_ATOL
+    assert relative <= REL_ATOL
+    ours_model = AutoModelForCausalLM.from_pretrained(root / "ours-ckpt", local_files_only=True)
+    trl_model = AutoModelForCausalLM.from_pretrained(root / "ckpt", local_files_only=True)
+    assert _weight_gap(ours_model, trl_model) <= WEIGHT_ATOL
+
+
+def test_resume_under_seeded_permutation_matches_the_uninterrupted_run(tmp_path: Path) -> None:
+    base = _write_spec(tmp_path / "base", steps=4, seed=3, data_order="seeded_permutation")
+    full = _copy_spec(base, tmp_path, "full", steps=4)
+    half = _copy_spec(base, tmp_path, "half", steps=2)
+    rows = _rows()
+    full_payload = run_dpo_compare(full, rows=rows)
+    half_payload = run_dpo_compare(half, rows=rows)
+    half_checkpoint = _load_training_checkpoint(half)
+    assert half_checkpoint["step"] == 2
+    assert half_checkpoint["trainer_state"] == {}
+    assert set(half_checkpoint) == {
+        "seed",
+        "step",
+        "models",
+        "optimizer",
+        "rng",
+        "config",
+        "config_hash",
+        "trainer_state",
+    }
+    resumed = run_dpo_compare(
+        half,
+        rows=rows,
+        resume_from=Path(half.checkpoint_dir) / TRAINING_CHECKPOINT_NAME,
+    )
+    assert half_payload["losses"] == full_payload["losses"][:2]
+    assert resumed["losses"] == full_payload["losses"][2:]
+    _weights_equal(_load_training_checkpoint(full), _load_training_checkpoint(half))
+    trl = half.model_copy(update={"trainer": "trl"})
+    with pytest.raises(RuntimeError, match="TRL resume"):
+        run_dpo_compare(trl, rows=rows, resume_from=tmp_path / "missing.pt")
+
+
+def test_seed_changes_the_permutation_loss_and_sequential_ignores_it(tmp_path: Path) -> None:
+    base = _write_spec(tmp_path / "base", seed=1, data_order="sequential")
+    rows = _rows()
+    sequential_a = run_dpo_compare(_copy_spec(base, tmp_path, "seq-a", seed=1), rows=rows)
+    sequential_b = run_dpo_compare(
+        _copy_spec(base, tmp_path, "seq-b", seed=2, data_order="sequential"),
+        rows=rows,
+    )
+    permuted_a = run_dpo_compare(
+        _copy_spec(base, tmp_path, "perm-a", seed=1, data_order="seeded_permutation"),
+        rows=rows,
+    )
+    permuted_b = run_dpo_compare(
+        _copy_spec(base, tmp_path, "perm-b", seed=2, data_order="seeded_permutation"),
+        rows=rows,
+    )
+    assert sequential_a["losses"] == sequential_b["losses"]
+    assert sequential_a["data_order"] == "sequential"
+    assert permuted_a["losses"] != permuted_b["losses"]
+    assert permuted_a["seed"] == 1
+    assert permuted_b["seed"] == 2
+    assert abs(sequential_a["losses"][0] - math.log(2)) <= LOSS_ATOL
+    assert abs(permuted_a["losses"][0] - math.log(2)) <= LOSS_ATOL
+
+
+_HH_SAMPLE_SEED = 7
+_HH_SAMPLE_ROWS = 8
+
+
+def _parse_hh_row(chosen: str, rejected: str) -> PreferenceRow | None:
+    chosen_turns = parse_hh_transcript(chosen)
+    rejected_turns = parse_hh_transcript(rejected)
+    if chosen_turns is None or rejected_turns is None:
+        return None
+    if chosen_turns[:-1] != rejected_turns[:-1]:
+        return None
+    return PreferenceRow(
+        prompt=chosen_turns[:-1],
+        chosen=chosen_turns[-1][1],
+        rejected=rejected_turns[-1][1],
+    )
+
+
+def _seeded_hh_sample(
+    data: object, seed: int, size: int
+) -> tuple[list[tuple[int, PreferenceRow]], bool]:
+    """A seeded sample of kept rows. A multi-turn row is included when the file has one.
+
+    Indexes are shuffled with ``random.Random(seed)``. Kept rows fill the
+    sample in that order. If those rows are all single-turn, the walk
+    continues and the last sample row is replaced by the next multi-turn row.
+    """
+    rng = random.Random(seed)
+    indexes = list(range(len(data)))
+    rng.shuffle(indexes)
+    sample: list[tuple[int, PreferenceRow]] = []
+    multi = False
+    for index in indexes:
+        row = _parse_hh_row(data[index]["chosen"], data[index]["rejected"])
+        if row is None:
+            continue
+        is_multi = len(row.prompt) > 1
+        if len(sample) < size:
+            sample.append((index, row))
+            multi = multi or is_multi
+            continue
+        if multi:
+            break
+        if is_multi:
+            sample[-1] = (index, row)
+            multi = True
+            break
+    return sample, multi
+
+
 @pytest.mark.slow
 def test_qwen_hh_token_ids_match_on_a_small_slice() -> None:
-    """Eight parsed rows of one pinned HH train file, on the pinned Qwen tokenizer.
+    """Seeded rows from each pinned HH train file, on the pinned Qwen tokenizer.
 
-    The tokenizer only. No model weights. The default pytest command
-    does not collect it.
+    The tokenizer only. No model weights. The sample includes a multi-turn
+    row when the file has one. The default pytest command does not collect
+    this test.
     """
     from datasets import load_dataset
     from transformers import AutoTokenizer
@@ -484,43 +694,37 @@ def test_qwen_hh_token_ids_match_on_a_small_slice() -> None:
         revision=_QWEN_REVISION,
         local_files_only=True,
     )
-    data = load_dataset(
-        HH_RLHF_DATASET,
-        data_files={"train": [HH_RLHF_SPLIT_FILES["train"][0]]},
-        split="train",
-        revision=HH_RLHF_REVISION,
-    )
-    kept: list[PreferenceRow] = []
-    for chosen, rejected in zip(data["chosen"], data["rejected"], strict=True):
-        chosen_turns = parse_hh_transcript(chosen)
-        rejected_turns = parse_hh_transcript(rejected)
-        if chosen_turns is None or rejected_turns is None:
-            continue
-        if chosen_turns[:-1] != rejected_turns[:-1]:
-            continue
-        kept.append(
-            PreferenceRow(
-                prompt=chosen_turns[:-1],
-                chosen=chosen_turns[-1][1],
-                rejected=rejected_turns[-1][1],
-            )
-        )
-        if len(kept) == 8:
-            break
-    assert len(kept) == 8
     eos_id = tokenizer.eos_token_id
     assert isinstance(eos_id, int)
-    for index, row in enumerate(kept):
-        ours = our_token_ids(tokenizer, row)
-        _assert_row_ids(tokenizer, row)
-        prompt_ids = ours["prompt"]
-        endings = [cursor for cursor, token in enumerate(prompt_ids) if token == eos_id]
-        assert endings, f"row {index} prompt has no turn-ending eos"
-        for cursor in endings:
-            assert cursor + 1 < len(prompt_ids)
-            assert tokenizer.decode([prompt_ids[cursor + 1]]) == "\n"
-        assert "system" in tokenizer.decode(prompt_ids[:12])
+    for filename in HH_RLHF_SPLIT_FILES["train"]:
+        data = load_dataset(
+            HH_RLHF_DATASET,
+            data_files={"train": [filename]},
+            split="train",
+            revision=HH_RLHF_REVISION,
+        )
+        sample, multi = _seeded_hh_sample(data, _HH_SAMPLE_SEED, _HH_SAMPLE_ROWS)
+        assert len(sample) == _HH_SAMPLE_ROWS, filename
+        assert multi, f"{filename} sample has no multi-turn row"
+        for index, row in sample:
+            try:
+                ours = our_token_ids(tokenizer, row)
+                _assert_row_ids(tokenizer, row)
+            except AssertionError as exc:
+                raise AssertionError(f"{filename} row {index} {exc}") from exc
+            prompt_ids = ours["prompt"]
+            endings = [cursor for cursor, token in enumerate(prompt_ids) if token == eos_id]
+            assert endings, f"{filename} row {index} prompt has no turn-ending eos"
+            for cursor in endings:
+                assert cursor + 1 < len(prompt_ids)
+                assert tokenizer.decode([prompt_ids[cursor + 1]]) == "\n"
+            assert "system" in tokenizer.decode(prompt_ids[:12])
+            print(
+                f"{filename} row {index} prompt=pass chosen=pass rejected=pass "
+                f"multi_turn={'yes' if len(row.prompt) > 1 else 'no'} "
+                f"lengths {len(prompt_ids)}/{len(ours['chosen'])}/{len(ours['rejected'])}"
+            )
         print(
-            f"row {index} prompt=pass chosen=pass rejected=pass "
-            f"lengths {len(prompt_ids)}/{len(ours['chosen'])}/{len(ours['rejected'])}"
+            f"{filename} pass prompt chosen rejected "
+            f"multi_turn=yes rows={len(sample)} seed={_HH_SAMPLE_SEED}"
         )

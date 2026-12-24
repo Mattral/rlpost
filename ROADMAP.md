@@ -2555,6 +2555,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-24. S1.2c-1 is closed. S1.2c-2 is done. S1.2c-3 is not started.
   - 2026-12-24. S1.2c-3 is split into S1.2c-3a and S1.2c-3b. Each is its own PR. The work list is those two items. The notes stay here.
   - 2026-12-24. S1.2c-3a is done. S1.2c-3b is not started.
+  - 2026-12-24. S1.2c-3a2 is the seeded data order. It is its own PR. S1.2c-3b is not started.
     (a) Micro-batching with `gradient_accumulation_steps`. The field
     is explicit and validated, with code and a test, plus a parity
     test against TRL's loss normalisation under accumulation. There
@@ -2603,6 +2604,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - Notes:
   - 2026-12-23. Moved out of S1.2c. Not implemented. The earlier harness notes stay on S1.2.
   - 2026-12-24. Split. S1.2c-3a is the dpo-compare runner. S1.2c-3b is the Modal wrapper. The divisibility raise for DPO accumulation is already in `run_dpo_training` and `train_token_step`. It does not wait on this harness.
+  - 2026-12-24. S1.2c-3a2 is the seeded data order. It is its own PR. S1.2c-3b is not started.
 
 ### [x] S1.2c-3a dpo-compare runner
 - Depends on: S1.2a, S1.2b, S1.2c-1, and S1.2c-2. Branch `feat/S1.2c-3a-dpo-compare`.
@@ -2615,6 +2617,16 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-24. In progress. Not implemented.
   - 2026-12-24. Done on CPU, fp32, a local tiny Llama. TRL 1.17.1 `DPOTrainer._prepare_dataset` tokenizes the rows. A conversational row uses the chat template, with `add_generation_prompt` only on the prompt, and both completions start at the shorter common prefix. A raw HH string is plain text: `extract_prompt` splits it and the trainer appends `eos_token`. `_prepare_dataset` does not skip a dataset that already has `prompt_ids`. On the local HH rows the parsed messages match our ids token for token. The raw strings do not. The runner feeds TRL the parsed messages. Our tokenizer is unchanged. Both sides use a frozen copy of the policy, dropout off, and a sequential walk. The two specs differ only in `trainer`. Eight steps, micro-batch 2, accumulation 2. Losses and final weights match within 1e-6. `device=cuda` fails unless `provenance.device` is `cuda:0`. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 368 passed, 7 deselected in 215.91s. Ruff check and ruff format check passed. The slow Qwen token check was not run. Qwen on the L4, bf16, and the 1e-4 claim line are not this result.
   - 2026-12-24. The slow Qwen check ran. Tokenizer only, revision `7ae557604adf67be50417f59c2c2f167def9a775`, no weights. Eight parsed rows of `harmless-base/train.jsonl.gz` at the pinned HH revision. Prompt, chosen, and rejected ids match on every row. Lengths, prompt/chosen/rejected: 207/10/4, 122/6/12, 54/18/150, 116/15/22, 37/17/102, 66/51/69, 37/39/11, 193/6/20. The prompt includes the default system turn, and each turn-ending eos is followed by a newline, on both sides. The feed stays the parsed messages. Our tokenizer is unchanged. TRL 1.17.1 `DPOConfig.max_length` defaults to 1024 and `truncation_mode` defaults to `keep_start`, which keeps the start of the sequence. `keep_end` is deprecated. `DPOConfig` has no `max_prompt_length`. The spec sets `max_length`, `max_prompt_length`, and `truncation_mode`. Both runners raise before the loop when a row would be shortened or a prompt fills `max_prompt_length`. A TRL `run.json` stores `DPOConfig.to_dict()` after `__post_init__`. Ours stores `dpo_config` null. `measure_train` times the optimizer loop only. Model load, dataset preparation, and tokenization stay outside it. On CUDA it synchronizes, resets the peak, and reads `max_memory_allocated`. On CPU the peak is null and no CUDA API is called. The sequential walk does not order rows by the seed. The loader shuffle uses the seed once, then both trainers walk that slice in order. With a fixed init and dropout off, three seeds repeat the same training walk. A later PR adds `data_order`, `sequential` or `seeded_permutation`, so one function builds the order and both trainers consume it. That field is not in this spec. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 370 passed, 7 deselected in 154.20s. Ruff check and ruff format check passed. The slow test passed in 6.99s. Qwen on the L4, bf16, and the 1e-4 claim line are not this result.
+  - 2026-12-24. S1.2c-3a2 adds `data_order`. That field was not in this spec. The sentence above stands.
+
+### [x] S1.2c-3a2 seeded data order
+- Depends on: S1.2c-3a. CPU. No Modal.
+- `data_order` on the compare spec is `sequential` or `seeded_permutation`. The default is `sequential`. A spec that omits the field keeps the sequential walk.
+- `row_order` builds the order from the seed and the number of rows with a local `random.Random`. It does not touch the global RNG. Both trainers walk that order. `sequential` ignores the seed. Resume rebuilds the order from the seed and stores no permutation.
+- The compare loader keeps the carve at seed 42. `spec.seed` is the run seed. Init is the loaded checkpoint. Dropout is off. `run.json` records `data_order`, `seed`, and `timed_region`.
+- Notes:
+  - 2026-12-24. In progress.
+  - 2026-12-24. Done on CPU, fp32, a local tiny Llama. `data_order` defaults to `sequential`. `row_order` is a pure function of the seed and the row count. `seeded_permutation` uses a local `random.Random`. The same seed repeats the permutation. Two seeds differ. The permutation is a bijection. The global Python, NumPy, and torch RNGs are unchanged. Both trainers walk that order. Ours pads already-tokenized rows inside `measure_train`. TRL's clock is `Trainer.train` on the reordered dataset. `run.json` `timed_region` says collation of already-tokenized rows and the optimizer loop are inside, and that model load, dataset preparation, tokenization, and seeding stay outside. The TRL clock also builds the DataLoader and writes the log. The carve seed is 42. `spec.seed` does not reshuffle it. `run.json` records `data_order` and `seed`. `dataset.seed` is the carve. Eight steps, micro-batch 2, accumulation 2, `seeded_permutation`: losses and final weights match within 1e-6. Resume at step 2 matches the uninterrupted run with `==` on the losses and `torch.equal` on the policy and the reference. The checkpoint has no permutation. TRL resume is not implemented. Two sequential seeds have the same loss list. Two permutation seeds do not. The slow Qwen check, tokenizer only, seed 7, eight kept rows from each train file: `harmless-base/train.jsonl.gz` pass, `helpful-base/train.jsonl.gz` pass, `helpful-online/train.jsonl.gz` pass, `helpful-rejection-sampled/train.jsonl.gz` pass. Each sample includes a multi-turn row. Prompt, chosen, and rejected ids match. The slow test passed in 12.68s. `tests/test_s1_2c3a_dpo_compare.py` without slow printed 16 passed, 1 deselected in 7.44s. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 375 passed, 7 deselected in 211.71s. Ruff check and ruff format check passed. Qwen on the L4, bf16, and the 1e-4 claim line are not this result. No Modal.
 
 ### [ ] S1.2c-3b Modal wrapper
 - Depends on: S1.2c-3a. Its own PR. Not this branch.
@@ -2622,6 +2634,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - No Colab notebook and no plotting script in this item. Those stay later.
 - Notes:
   - 2026-12-24. Not started. The runner it wraps is S1.2c-3a.
+  - 2026-12-24. S1.2c-3a2 adds `data_order` on the spec this wrapper will run. This item is not started.
 
 ### [ ] S1.3 Evaluation module
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
@@ -2777,3 +2790,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-24 · S1.2c-3 · Split into S1.2c-3a (dpo-compare runner) and S1.2c-3b (Modal wrapper). Each is its own PR. · 9ec808d
 - 2026-12-24 · S1.2c-3a · One YAML spec runs our DPO or TRL 1.17.1. Parsed HH messages match our token ids. Raw strings do not. CPU fp32, 8 steps, losses and weights within 1e-6. 368 passed. · #44
 - 2026-12-24 · S1.2c-3a · Qwen tokenizer ids match on eight HH rows. The spec sets truncation, and both runners time only the train loop. · #44
+- 2026-12-24 · S1.2c-3a2 · Seeded data order is shared by both DPO runners. Sequential stays the default. · #45
