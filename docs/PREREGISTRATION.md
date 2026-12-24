@@ -61,6 +61,8 @@ The train rows stay in `load_preferences` order. The run seed does not reshuffle
 
 S1.2c draws that schedule once, under the run seed, and saves the index lists. Our loop and TRL both train on those lists in that order. TRL is not given its default random sampler, and `train_sampling_strategy` is not what chooses the rows.
 
+Note, 2026-12-24. Not a freeze. The compare runner's seed varies data order only. Init and dropout are fixed. The carve stays `random.Random(42)`. `run.json` records `data_order` and `seed`. STATUS stays DRAFT.
+
 ## TRL config
 
 TRL 1.17.1 `DPOTrainer` is constructed with these settings so it matches our loop. Values that TRL would otherwise default differently are set explicitly.
