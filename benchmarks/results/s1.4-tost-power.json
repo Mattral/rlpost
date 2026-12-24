@@ -25,7 +25,7 @@
       0.01,
       0.02
     ],
-    "seed_variance_note": "Seed-level variance is the square of the seed SD. The SD values are assumptions: 0, 0.01, and 0.02. No run in this repository estimates them. Pilot S1.3b is the run that measures the seed SD.",
+    "seed_variance_note": "Seed-level variance is the square of the seed SD. The SD values are assumptions: 0, 0.01, and 0.02. No run in this repository estimates them. Pilot P1 is the run that measures the seed SD.",
     "replicates": 10000,
     "rng": "numpy.random.default_rng",
     "rng_seed": 20261222,
@@ -1519,7 +1519,7 @@
     "max_eligible_margin": 0.01,
     "eligible_cells": 0,
     "eligible": [],
-    "rule": "No margin and no held-out prompt count are proposed before pilot S1.3b. After the pilot, re-run this script with the measured seed SD and the measured mean lift. A margin is eligible only when its equivalence rate is at least 0.8 and the margin is at most one fifth of that lift. planning_cells_at_target and eligible_cells count those cells. This script does not adopt a margin."
+    "rule": "No margin and no held-out prompt count are proposed before pilot P1. After the pilot, re-run this script with the measured seed SD and the measured mean lift. A margin is eligible only when its equivalence rate is at least 0.8 and the margin is at most one fifth of that lift. planning_cells_at_target and eligible_cells count those cells. This script does not adopt a margin."
   },
   "claim1": {
     "expected_lift": 0.05,

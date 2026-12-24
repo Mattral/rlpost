@@ -7,7 +7,7 @@ rate is reported beside the win-rate and is not simulated. No tie
 rate has been measured, so the planning draw uses 0 and 1. The
 planning win-rate 0.55 is the mean under that convention. Length
 control is not simulated. This script proposes no margin and no
-prompt count. After pilot S1.3b, re-run with the measured seed SD
+prompt count. After pilot P1, re-run with the measured seed SD
 and the measured lift:
 
     python scripts/s1_4_tost_power.py --seed-sd SEED_SD --lift LIFT
@@ -189,7 +189,7 @@ def _proposal(cells: list[dict[str, object]], *, seed_sd: float, lift: float) ->
         "eligible": eligible_rows,
         "rule": (
             "No margin and no held-out prompt count are proposed before pilot "
-            "S1.3b. After the pilot, re-run this script with the measured seed "
+            "P1. After the pilot, re-run this script with the measured seed "
             "SD and the measured mean lift. A margin is eligible only when its "
             f"equivalence rate is at least {TARGET_POWER} and the margin is at "
             "most one fifth of that lift. planning_cells_at_target and "
@@ -306,7 +306,7 @@ def build_document(
 ) -> dict[str, object]:
     """One full grid. The default generator is ``default_rng(20261222)``.
 
-    ``seed_sd`` and ``lift`` are the S1.3b measurements. Omitted, they stay
+    ``seed_sd`` and ``lift`` are the P1 measurements. Omitted, they stay
     the planning assumptions. A value outside the locked grid is simulated
     after that grid, so the default document keeps the locked draws.
     """
@@ -346,7 +346,7 @@ def build_document(
             "seed_variance_note": (
                 "Seed-level variance is the square of the seed SD. "
                 "The SD values are assumptions: 0, 0.01, and 0.02. "
-                "No run in this repository estimates them. Pilot S1.3b "
+                "No run in this repository estimates them. Pilot P1 "
                 "is the run that measures the seed SD."
             ),
             "replicates": REPLICATES,
@@ -443,13 +443,13 @@ def main(argv: list[str] | None = None) -> None:
         "--seed-sd",
         type=float,
         default=None,
-        help="Measured seed SD from pilot S1.3b. Default: the planning assumption 0.01.",
+        help="Measured seed SD from pilot P1. Default: the planning assumption 0.01.",
     )
     parser.add_argument(
         "--lift",
         type=float,
         default=None,
-        help="Measured mean lift from pilot S1.3b. Default: the planning assumption 0.05.",
+        help="Measured mean lift from pilot P1. Default: the planning assumption 0.05.",
     )
     args = parser.parse_args(argv)
     document = build_document(seed_sd=args.seed_sd, lift=args.lift)

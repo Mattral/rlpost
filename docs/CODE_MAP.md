@@ -169,6 +169,20 @@ Status: tested on CPU, fp32, a local tiny Llama, eight steps, micro-batch 2, acc
 
 Tests: `tests/test_s1_2c3a_dpo_compare.py`.
 
+## `src/rlpost/eval_stats.py`
+
+Pure functions. No model, no tokenizer, and no dataset. `win_rate` contributes 1 when the policy score is higher, 0 when it is lower, and 0.5 when the scores are equal. An identical completion string contributes 0.5 even when the scores differ. The tie rate is the share of 0.5 contributions. The identical-output rate is separate, and an identical row is not added into the win rate a second time.
+
+`length_controlled_win_rate` takes token counts. `d` is the policy length minus the baseline length. `s` is the sample standard deviation of `d`, divisor `n - 1`. The covariate is `z = d / s`. It is not mean-centered, so `z = 0` is equal token length. Least squares fits `w = a + b z`. `a` is the intercept, the fitted win at equal length, reported unclipped. `b` is the slope per standard deviation of the length gap. The third number is the share of prompts with `|d| < 0.25 s`. A constant `d` raises `ValueError`.
+
+`paired_bootstrap_ci` takes shape `(n_prompts,)` or `(n_seeds, n_prompts)`. Each entry is the paired prompt-level value. One local `numpy.random.Generator` draws prompt indexes, and that same draw is applied to every seed. The default is 10000 resamples. The interval is the linear `numpy.quantile` at `alpha / 2` and `1 - alpha / 2`. The point is the observed prompt mean. `pooled_mean` averages the seed-level points. `seed_sd` is their sample standard deviation when there are at least two seeds. The seeds are not resampled. Three clusters are too few for an outer bootstrap.
+
+`tost_equivalence` is two one-sided Student-t tests that the mean of `diffs` lies inside `(-margin, margin)`. The CDF is `1 - 0.5 * I_x(df/2, 1/2)` for a positive `t`, with `x = df / (df + t^2)`. A sample standard deviation of 0 is a point mass, not NaN. `equivalent` is the interval inside the margin. It does not also require the interval to be narrower than the margin.
+
+Status: closed forms on CPU, no model. See [S1.3a](../ROADMAP.md#s13a-evaluation-statistics).
+
+Tests: `tests/test_s1_3a_eval_stats.py`.
+
 ## `src/rlpost/ppo_engine.py`
 
 The only PPO implementation. `PPOTrainer` holds a policy, a value model, a frozen reference, and one optimizer.
