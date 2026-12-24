@@ -1,0 +1,420 @@
+"""DPO compare runner. CPU, fp32, a local tiny Llama. The Qwen check is slow.
+
+TRL 1.17.1 tokenizes conversational rows with the chat template and
+cuts the completion at the shorter common prefix. Raw HH strings take
+the plain-text path and append ``eos_token``. On the local rows those
+string ids differ from ours. The parsed messages match token for token.
+The runner feeds TRL the messages. It does not change our tokenizer.
+
+The 8-step parity uses the S1.2a absolute and relative margins. The
+specs differ only in ``trainer``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import shutil
+from pathlib import Path
+
+import pytest
+import torch
+import yaml
+from datasets import Dataset
+from tests.hf_fixtures import FAKE_SHA, HH_ROWS, save_tiny_hf, tiny_tokenizer
+from tests.test_s1_2a_dpo_trajectory import LOSS_ATOL, REL_ATOL, WEIGHT_ATOL
+from transformers import AutoModelForCausalLM
+
+from rlpost.config import HH_RLHF_DATASET, HH_RLHF_REVISION
+from rlpost.dataset import PreferenceRow, parse_hh_transcript
+from rlpost.dpo_compare import (
+    DPOCompareSpec,
+    generation_record,
+    optimizer_batch_size,
+    optimizer_kwargs,
+    our_token_ids,
+    require_cuda0,
+    require_micro_divides,
+    run_dpo_compare,
+    sequential_row_indexes,
+    spec_hash,
+    training_config_from_spec,
+    trl_config_from_spec,
+    trl_conversational_token_ids,
+    trl_string_token_ids,
+)
+from rlpost.hf_load import ModelConfig, load_policy
+
+_QWEN_ID = "Qwen/Qwen2.5-0.5B-Instruct"
+_QWEN_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
+
+
+def _parsed_rows() -> list[PreferenceRow]:
+    rows = []
+    for record in HH_ROWS:
+        chosen = parse_hh_transcript(record["chosen"])
+        rejected = parse_hh_transcript(record["rejected"])
+        assert chosen is not None and rejected is not None
+        rows.append(
+            PreferenceRow(prompt=chosen[:-1], chosen=chosen[-1][1], rejected=rejected[-1][1])
+        )
+    return rows
+
+
+def _spec_dict(root: Path, **overrides: object) -> dict[str, object]:
+    model = save_tiny_hf(root / "model")
+    data: dict[str, object] = {
+        "trainer": "ours",
+        "model_id": str(model),
+        "model_revision": FAKE_SHA,
+        "dataset_id": HH_RLHF_DATASET,
+        "dataset_revision": FAKE_SHA,
+        "slice_size": 4,
+        "held_out_size": 2,
+        "dev_size": 0,
+        "seed": 0,
+        "max_length": 64,
+        "learning_rate": 2e-5,
+        "betas": [0.9, 0.999],
+        "eps": 1e-8,
+        "weight_decay": 0.01,
+        "max_grad_norm": 1.0,
+        "beta": 0.1,
+        "steps": 8,
+        "micro_batch_size": 2,
+        "gradient_accumulation_steps": 2,
+        "device": "cpu",
+        "dtype": "float32",
+        "output_dir": str(root / "out"),
+        "checkpoint_dir": str(root / "ckpt"),
+    }
+    data.update(overrides)
+    return data
+
+
+def _write_spec(root: Path, **overrides: object) -> DPOCompareSpec:
+    payload = _spec_dict(root, **overrides)
+    path = root / "spec.yaml"
+    path.write_text(yaml.safe_dump(payload))
+    return DPOCompareSpec.from_yaml(path)
+
+
+def _rows() -> Dataset:
+    return Dataset.from_list(HH_ROWS)
+
+
+def test_spec_rejects_unknown_keys_and_bad_values(tmp_path: Path) -> None:
+    spec = _write_spec(tmp_path)
+    assert spec.trainer == "ours"
+    assert spec.betas == (0.9, 0.999)
+    assert spec_hash(spec) == spec_hash(DPOCompareSpec.from_yaml(tmp_path / "spec.yaml"))
+
+    broken = _spec_dict(tmp_path / "bad")
+    broken["extra"] = 1
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(broken))
+    with pytest.raises(ValueError):
+        DPOCompareSpec.from_yaml(path)
+
+    empty = tmp_path / "empty.yaml"
+    empty.write_text("")
+    with pytest.raises(ValueError, match="empty"):
+        DPOCompareSpec.from_yaml(empty)
+
+    for key, value in (
+        ("model_revision", "main"),
+        ("dataset_revision", "09be8c5"),
+        ("slice_size", True),
+        ("steps", 0),
+        ("micro_batch_size", 1.5),
+        ("gradient_accumulation_steps", False),
+        ("learning_rate", 0),
+        ("eps", True),
+        ("beta", -0.1),
+        ("weight_decay", -1),
+        ("max_grad_norm", True),
+        ("betas", [0.9]),
+        ("betas", [True, 0.9]),
+        ("betas", [0.9, 1.0]),
+        ("device", "mps"),
+        ("dtype", "int8"),
+        ("trainer", "both"),
+        ("output_dir", "  "),
+    ):
+        payload = _spec_dict(tmp_path / key)
+        payload[key] = value
+        with pytest.raises(ValueError):
+            DPOCompareSpec(**payload)
+
+
+def test_micro_batch_must_divide_the_batch(tmp_path: Path) -> None:
+    assert require_micro_divides(8, 2) == 4
+    assert optimizer_batch_size(2, 4) == 8
+    with pytest.raises(ValueError, match="divide"):
+        require_micro_divides(8, 3)
+    with pytest.raises(ValueError, match="divide"):
+        require_micro_divides(5, 2)
+    with pytest.raises(ValueError):
+        require_micro_divides(True, 1)
+    payload = _spec_dict(tmp_path, slice_size=4, micro_batch_size=3, gradient_accumulation_steps=1)
+    with pytest.raises(ValueError, match="divisible"):
+        DPOCompareSpec(**payload)
+
+
+def test_every_spec_field_is_read(tmp_path: Path) -> None:
+    spec = _write_spec(
+        tmp_path,
+        trainer="trl",
+        slice_size=6,
+        held_out_size=1,
+        dev_size=2,
+        seed=11,
+        max_length=48,
+        learning_rate=3e-4,
+        betas=[0.8, 0.95],
+        eps=1e-6,
+        weight_decay=0.25,
+        max_grad_norm=0.5,
+        beta=0.2,
+        steps=5,
+        micro_batch_size=3,
+        gradient_accumulation_steps=2,
+        dtype="bfloat16",
+    )
+    config = training_config_from_spec(spec)
+    trl = trl_config_from_spec(spec)
+    kwargs = optimizer_kwargs(spec)
+    assert config.model.policy_model_id == spec.model_id
+    assert config.model.policy_model_revision == spec.model_revision
+    assert config.model.dtype == "bfloat16"
+    assert config.dataset.dataset_name == spec.dataset_id
+    assert config.dataset.dataset_revision == spec.dataset_revision
+    assert config.dataset.slice_size == 6
+    assert config.dataset.held_out_size == 1
+    assert config.dataset.dev_size == 2
+    assert config.seed == 11
+    assert config.dataset.max_seq_length == 48
+    assert config.dataset.batch_size == 6
+    assert config.optimization.learning_rate == 3e-4
+    assert config.optimization.weight_decay == 0.25
+    assert config.optimization.max_grad_norm == 0.5
+    assert config.optimization.gradient_accumulation_steps == 2
+    assert config.alignment.dpo_beta == 0.2
+    assert config.output_dir == spec.output_dir
+    assert kwargs == {"lr": 3e-4, "betas": (0.8, 0.95), "eps": 1e-6, "weight_decay": 0.25}
+    assert trl.learning_rate == 3e-4
+    assert trl.adam_beta1 == 0.8
+    assert trl.adam_beta2 == 0.95
+    assert trl.adam_epsilon == 1e-6
+    assert trl.weight_decay == 0.25
+    assert trl.max_grad_norm == 0.5
+    assert trl.beta == 0.2
+    assert trl.max_steps == 5
+    assert trl.per_device_train_batch_size == 3
+    assert trl.gradient_accumulation_steps == 2
+    assert trl.max_length == 48
+    assert trl.seed == 11
+    assert trl.bf16 is True
+    assert trl.fp16 is False
+    assert trl.use_cpu is True
+    assert trl.lr_scheduler_type == "constant"
+    assert trl.warmup_steps == 0
+    assert trl.output_dir == spec.output_dir
+    assert spec.checkpoint_dir == str(tmp_path / "ckpt")
+    assert spec.device == "cpu"
+
+
+def test_sequential_indexes_restart_on_the_epoch() -> None:
+    assert sequential_row_indexes(4, 4, 0) == [0, 1, 2, 3]
+    assert sequential_row_indexes(4, 4, 1) == [0, 1, 2, 3]
+    assert sequential_row_indexes(8, 4, 1) == [4, 5, 6, 7]
+    with pytest.raises(ValueError, match="divisible"):
+        sequential_row_indexes(6, 4, 0)
+
+
+def test_parsed_hh_rows_match_trl_messages_and_raw_strings_do_not() -> None:
+    tokenizer = tiny_tokenizer()
+    rows = _parsed_rows()
+    assert len(rows) >= 8
+    for row in rows:
+        ours = our_token_ids(tokenizer, row)
+        trl = trl_conversational_token_ids(tokenizer, row)
+        assert ours["prompt"][: trl["prompt_len"]] == trl["prompt"]
+        assert ours["chosen_cut"] == ours["rejected_cut"] == trl["prompt_len"]
+        assert ours["chosen"] == trl["chosen"]
+        assert ours["rejected"] == trl["rejected"]
+    raw = HH_ROWS[0]
+    string_ids = trl_string_token_ids(tokenizer, raw["chosen"], raw["rejected"])
+    parsed = our_token_ids(tokenizer, rows[0])
+    assert string_ids["prompt"] != parsed["prompt"]
+    assert string_ids["chosen"] != parsed["chosen"]
+
+
+def test_cuda_request_requires_cuda0() -> None:
+    require_cuda0("cpu", "cpu")
+    require_cuda0("cuda", "cuda:0")
+    with pytest.raises(RuntimeError, match="cuda:0"):
+        require_cuda0("cuda", "cpu")
+    with pytest.raises(RuntimeError, match="cuda:0"):
+        require_cuda0("cuda", "cuda:1")
+
+
+def test_cuda_fails_before_load_when_cuda_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = _write_spec(tmp_path, device="cuda")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    def fail_load(*args: object, **kwargs: object) -> None:
+        raise AssertionError("load_policy should not run")
+
+    monkeypatch.setattr("rlpost.dpo_compare.load_policy", fail_load)
+    with pytest.raises(RuntimeError, match="CUDA"):
+        run_dpo_compare(spec, rows=_rows())
+
+
+def test_generation_record_uses_the_loaded_ids(tmp_path: Path) -> None:
+    directory = save_tiny_hf(tmp_path / "model")
+    loaded = load_policy(
+        ModelConfig(
+            policy_model_id=str(directory),
+            policy_model_revision=FAKE_SHA,
+            dtype="float32",
+        ),
+        local_files_only=True,
+    )
+    settings = generation_record(loaded.policy, loaded.pad_token_id, loaded.eos_token_id)
+    assert settings["do_sample"] is False
+    assert settings["temperature"] == 1.0
+    assert settings["top_k"] is None
+    assert settings["pad_token_id"] == loaded.pad_token_id
+    assert settings["eos_token_id"] == loaded.eos_token_id
+    assert "max_new_tokens" in settings
+
+
+def _gap(left: list[float], right: list[float]) -> tuple[float, float]:
+    absolute = [abs(a - b) for a, b in zip(left, right, strict=True)]
+    relative = [
+        gap / max(abs(a), abs(b), 1e-12) for gap, a, b in zip(absolute, left, right, strict=True)
+    ]
+    return max(absolute), max(relative)
+
+
+def _weight_gap(left: torch.nn.Module, right: torch.nn.Module) -> float:
+    left_state = left.state_dict()
+    right_state = right.state_dict()
+    assert left_state.keys() == right_state.keys()
+    gap = 0.0
+    for key in left_state:
+        gap = max(gap, (left_state[key] - right_state[key]).abs().max().item())
+    return gap
+
+
+def test_both_runners_match_on_one_spec(tmp_path: Path) -> None:
+    root = tmp_path / "run"
+    root.mkdir()
+    ours = _write_spec(root)
+    trl = ours.model_copy(update={"trainer": "trl"})
+    assert spec_hash(ours) != spec_hash(trl)
+    rows = _rows()
+    run_dpo_compare(ours, rows=rows)
+    ours_json = json.loads((root / "out" / "run.json").read_text())
+    shutil.copytree(root / "ckpt", root / "ours-ckpt")
+    run_dpo_compare(trl, rows=rows)
+    trl_json = json.loads((root / "out" / "run.json").read_text())
+
+    assert ours_json.keys() == trl_json.keys()
+    assert ours_json["dataset"].keys() == trl_json["dataset"].keys()
+    assert ours_json["generation"].keys() == trl_json["generation"].keys()
+    assert ours_json["provenance"].keys() == trl_json["provenance"].keys()
+    assert len(ours_json["losses"]) == len(trl_json["losses"]) == 8
+    absolute, relative = _gap(ours_json["losses"], trl_json["losses"])
+    assert absolute <= LOSS_ATOL
+    assert relative <= REL_ATOL
+    assert abs(ours_json["losses"][0] - math.log(2)) <= LOSS_ATOL
+    assert abs(trl_json["losses"][0] - math.log(2)) <= LOSS_ATOL
+
+    ours_model = AutoModelForCausalLM.from_pretrained(root / "ours-ckpt", local_files_only=True)
+    trl_model = AutoModelForCausalLM.from_pretrained(root / "ckpt", local_files_only=True)
+    assert _weight_gap(ours_model, trl_model) <= WEIGHT_ATOL
+    assert ours_model.config.attention_dropout == 0.0
+    assert trl_model.config.attention_dropout == 0.0
+
+    for payload, trainer in ((ours_json, "ours"), (trl_json, "trl")):
+        assert payload["trainer"] == trainer
+        assert payload["micro_batch_size"] == 2
+        assert payload["gradient_accumulation_steps"] == 2
+        assert payload["effective_batch_size"] == 4
+        assert payload["model_revision"] == FAKE_SHA
+        assert payload["dataset_revision"] == FAKE_SHA
+        assert payload["provenance"]["device"] == "cpu"
+        assert payload["provenance"]["dtype"] == "float32"
+        assert payload["peak_cuda_memory_bytes"] is None
+        assert payload["wall_clock_seconds"] > 0
+        assert payload["dataset"]["rows_examined"] >= payload["dataset"]["kept_rows"]
+        assert payload["weights_path"] == str(root / "ckpt")
+        for key in (
+            "rows_examined",
+            "unparsed",
+            "mismatched_prefix",
+            "empty_completion",
+            "identical",
+            "over_length",
+        ):
+            assert key in payload["dataset"]
+    assert ours_json["dataset"] == trl_json["dataset"]
+    assert ours_json["git_sha"] == trl_json["git_sha"]
+    assert ours_json["torch_version"] == trl_json["torch_version"]
+    assert ours_json["generation"]["do_sample"] is False
+    assert ours_json["generation"]["pad_token_id"] == trl_json["generation"]["pad_token_id"]
+
+
+@pytest.mark.slow
+def test_qwen_hh_token_ids_match_on_a_small_slice() -> None:
+    """Eight parsed rows of one pinned HH train file, on the pinned Qwen tokenizer.
+
+    This downloads the model and that file. The default pytest command
+    does not collect it.
+    """
+    from datasets import load_dataset
+
+    from rlpost.dataset import HH_RLHF_SPLIT_FILES
+
+    loaded = load_policy(
+        ModelConfig(
+            policy_model_id=_QWEN_ID,
+            policy_model_revision=_QWEN_REVISION,
+            dtype="float32",
+        )
+    )
+    data = load_dataset(
+        HH_RLHF_DATASET,
+        data_files={"train": [HH_RLHF_SPLIT_FILES["train"][0]]},
+        split="train",
+        revision=HH_RLHF_REVISION,
+    )
+    kept: list[PreferenceRow] = []
+    for chosen, rejected in zip(data["chosen"], data["rejected"], strict=True):
+        chosen_turns = parse_hh_transcript(chosen)
+        rejected_turns = parse_hh_transcript(rejected)
+        if chosen_turns is None or rejected_turns is None:
+            continue
+        if chosen_turns[:-1] != rejected_turns[:-1]:
+            continue
+        kept.append(
+            PreferenceRow(
+                prompt=chosen_turns[:-1],
+                chosen=chosen_turns[-1][1],
+                rejected=rejected_turns[-1][1],
+            )
+        )
+        if len(kept) == 8:
+            break
+    assert len(kept) == 8
+    for row in kept:
+        ours = our_token_ids(loaded.tokenizer, row)
+        trl = trl_conversational_token_ids(loaded.tokenizer, row)
+        assert ours["chosen_cut"] == ours["rejected_cut"] == trl["prompt_len"]
+        assert ours["prompt"][: trl["prompt_len"]] == trl["prompt"]
+        assert ours["chosen"] == trl["chosen"]
+        assert ours["rejected"] == trl["rejected"]
