@@ -2790,3 +2790,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-24 · S1.2c-3 · Split into S1.2c-3a (dpo-compare runner) and S1.2c-3b (Modal wrapper). Each is its own PR. · 9ec808d
 - 2026-12-24 · S1.2c-3a · One YAML spec runs our DPO or TRL 1.17.1. Parsed HH messages match our token ids. Raw strings do not. CPU fp32, 8 steps, losses and weights within 1e-6. 368 passed. · #44
 - 2026-12-24 · S1.2c-3a · Qwen tokenizer ids match on eight HH rows. The spec sets truncation, and both runners time only the train loop. · #44
+- 2026-12-24 · S1.2c-3a2 · Seeded data order is shared by both DPO runners. Sequential stays the default. · #45
