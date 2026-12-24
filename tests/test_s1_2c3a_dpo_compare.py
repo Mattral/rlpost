@@ -8,6 +8,10 @@ The runner feeds TRL the messages. It does not change our tokenizer.
 
 The 8-step parity uses the S1.2a absolute and relative margins. The
 specs differ only in ``trainer``.
+
+The slow test loads the pinned Qwen tokenizer only, no weights, and
+compares eight parsed HH rows. A mismatch names the first differing
+index and the decoded tokens.
 """
 
 from __future__ import annotations
@@ -30,11 +34,13 @@ from rlpost.dataset import PreferenceRow, parse_hh_transcript
 from rlpost.dpo_compare import (
     DPOCompareSpec,
     generation_record,
+    measure_train,
     optimizer_batch_size,
     optimizer_kwargs,
     our_token_ids,
     require_cuda0,
     require_micro_divides,
+    require_no_truncation,
     run_dpo_compare,
     sequential_row_indexes,
     spec_hash,
@@ -43,7 +49,7 @@ from rlpost.dpo_compare import (
     trl_conversational_token_ids,
     trl_string_token_ids,
 )
-from rlpost.hf_load import ModelConfig, load_policy
+from rlpost.hf_load import ModelConfig, chat_completion_ids, chat_prompt_ids, load_policy
 
 _QWEN_ID = "Qwen/Qwen2.5-0.5B-Instruct"
 _QWEN_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
@@ -74,6 +80,8 @@ def _spec_dict(root: Path, **overrides: object) -> dict[str, object]:
         "dev_size": 0,
         "seed": 0,
         "max_length": 64,
+        "max_prompt_length": 32,
+        "truncation_mode": "keep_start",
         "learning_rate": 2e-5,
         "betas": [0.9, 0.999],
         "eps": 1e-8,
@@ -101,6 +109,39 @@ def _write_spec(root: Path, **overrides: object) -> DPOCompareSpec:
 
 def _rows() -> Dataset:
     return Dataset.from_list(HH_ROWS)
+
+
+def _assert_same_ids(name: str, left: list[int], right: list[int], tokenizer: object) -> None:
+    """Fail with the first differing index and the decoded tokens around it."""
+    if left == right:
+        return
+    index = min(len(left), len(right))
+    for cursor, (one, other) in enumerate(zip(left, right, strict=False)):
+        if one != other:
+            index = cursor
+            break
+
+    def _window(ids: list[int]) -> str:
+        start = max(0, index - 2)
+        stop = min(len(ids), index + 3)
+        piece = ids[start:stop]
+        text = tokenizer.decode(piece) if piece else ""
+        return f"{piece} decoded {text!r}"
+
+    raise AssertionError(
+        f"{name} ids differ at index {index}. "
+        f"lengths {len(left)} and {len(right)}. "
+        f"left {_window(left)}. right {_window(right)}."
+    )
+
+
+def _assert_row_ids(tokenizer: object, row: PreferenceRow) -> None:
+    ours = our_token_ids(tokenizer, row)
+    trl = trl_conversational_token_ids(tokenizer, row)
+    assert ours["chosen_cut"] == ours["rejected_cut"] == trl["prompt_len"]
+    _assert_same_ids("prompt", ours["prompt"], trl["prompt"], tokenizer)
+    _assert_same_ids("chosen", ours["chosen"], trl["chosen"], tokenizer)
+    _assert_same_ids("rejected", ours["rejected"], trl["rejected"], tokenizer)
 
 
 def test_spec_rejects_unknown_keys_and_bad_values(tmp_path: Path) -> None:
@@ -140,6 +181,9 @@ def test_spec_rejects_unknown_keys_and_bad_values(tmp_path: Path) -> None:
         ("dtype", "int8"),
         ("trainer", "both"),
         ("output_dir", "  "),
+        ("max_prompt_length", 0),
+        ("max_prompt_length", True),
+        ("truncation_mode", "keep_end"),
     ):
         payload = _spec_dict(tmp_path / key)
         payload[key] = value
@@ -170,6 +214,8 @@ def test_every_spec_field_is_read(tmp_path: Path) -> None:
         dev_size=2,
         seed=11,
         max_length=48,
+        max_prompt_length=40,
+        truncation_mode="keep_start",
         learning_rate=3e-4,
         betas=[0.8, 0.95],
         eps=1e-6,
@@ -213,6 +259,10 @@ def test_every_spec_field_is_read(tmp_path: Path) -> None:
     assert trl.per_device_train_batch_size == 3
     assert trl.gradient_accumulation_steps == 2
     assert trl.max_length == 48
+    assert trl.truncation_mode == "keep_start"
+    assert spec.max_prompt_length == 40
+    assert spec.truncation_mode == "keep_start"
+    assert not hasattr(trl, "max_prompt_length")
     assert trl.seed == 11
     assert trl.bf16 is True
     assert trl.fp16 is False
@@ -237,17 +287,54 @@ def test_parsed_hh_rows_match_trl_messages_and_raw_strings_do_not() -> None:
     rows = _parsed_rows()
     assert len(rows) >= 8
     for row in rows:
-        ours = our_token_ids(tokenizer, row)
-        trl = trl_conversational_token_ids(tokenizer, row)
-        assert ours["prompt"][: trl["prompt_len"]] == trl["prompt"]
-        assert ours["chosen_cut"] == ours["rejected_cut"] == trl["prompt_len"]
-        assert ours["chosen"] == trl["chosen"]
-        assert ours["rejected"] == trl["rejected"]
+        _assert_row_ids(tokenizer, row)
     raw = HH_ROWS[0]
     string_ids = trl_string_token_ids(tokenizer, raw["chosen"], raw["rejected"])
     parsed = our_token_ids(tokenizer, rows[0])
     assert string_ids["prompt"] != parsed["prompt"]
     assert string_ids["chosen"] != parsed["chosen"]
+
+
+def test_runner_rejects_a_row_that_would_be_truncated() -> None:
+    tokenizer = tiny_tokenizer()
+    row = _parsed_rows()[0]
+    prompt = row.prompt_dicts()
+    prompt_len = len(chat_prompt_ids(tokenizer, prompt))
+    chosen_len = len(chat_completion_ids(tokenizer, prompt, row.chosen))
+    assert chosen_len > prompt_len
+    with pytest.raises(ValueError, match="max_prompt_length"):
+        require_no_truncation(tokenizer, [row], max_length=chosen_len, max_prompt_length=prompt_len)
+    with pytest.raises(ValueError, match="truncated"):
+        require_no_truncation(
+            tokenizer,
+            [row],
+            max_length=chosen_len - 1,
+            max_prompt_length=prompt_len + 1,
+        )
+
+
+def test_measure_train_is_the_same_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_cuda(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("CPU timing must not call CUDA")
+
+    monkeypatch.setattr(torch.cuda, "synchronize", fail_cuda)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", fail_cuda)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", fail_cuda)
+    result, elapsed, peak = measure_train(torch.device("cpu"), lambda: "loop")
+    assert result == "loop"
+    assert elapsed >= 0
+    assert peak is None
+
+    calls: list[str] = []
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda _device: calls.append("sync"))
+    monkeypatch.setattr(
+        torch.cuda, "reset_peak_memory_stats", lambda _device: calls.append("reset")
+    )
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda _device: 123)
+    result, _elapsed, peak = measure_train(torch.device("cuda:0"), lambda: "gpu")
+    assert result == "gpu"
+    assert peak == 123
+    assert calls == ["sync", "reset", "sync"]
 
 
 def test_cuda_request_requires_cuda0() -> None:
@@ -345,6 +432,9 @@ def test_both_runners_match_on_one_spec(tmp_path: Path) -> None:
         assert payload["micro_batch_size"] == 2
         assert payload["gradient_accumulation_steps"] == 2
         assert payload["effective_batch_size"] == 4
+        assert payload["max_length"] == 64
+        assert payload["max_prompt_length"] == 32
+        assert payload["truncation_mode"] == "keep_start"
         assert payload["model_revision"] == FAKE_SHA
         assert payload["dataset_revision"] == FAKE_SHA
         assert payload["provenance"]["device"] == "cpu"
@@ -362,6 +452,14 @@ def test_both_runners_match_on_one_spec(tmp_path: Path) -> None:
             "over_length",
         ):
             assert key in payload["dataset"]
+    assert ours_json["dpo_config"] is None
+    recorded = trl_json["dpo_config"]
+    assert isinstance(recorded, dict)
+    assert recorded["max_length"] == 64
+    assert recorded["truncation_mode"] == "keep_start"
+    assert recorded["per_device_train_batch_size"] == 2
+    assert recorded["learning_rate"] == ours.learning_rate
+    assert "max_prompt_length" not in recorded
     assert ours_json["dataset"] == trl_json["dataset"]
     assert ours_json["git_sha"] == trl_json["git_sha"]
     assert ours_json["torch_version"] == trl_json["torch_version"]
@@ -373,19 +471,18 @@ def test_both_runners_match_on_one_spec(tmp_path: Path) -> None:
 def test_qwen_hh_token_ids_match_on_a_small_slice() -> None:
     """Eight parsed rows of one pinned HH train file, on the pinned Qwen tokenizer.
 
-    This downloads the model and that file. The default pytest command
+    The tokenizer only. No model weights. The default pytest command
     does not collect it.
     """
     from datasets import load_dataset
+    from transformers import AutoTokenizer
 
     from rlpost.dataset import HH_RLHF_SPLIT_FILES
 
-    loaded = load_policy(
-        ModelConfig(
-            policy_model_id=_QWEN_ID,
-            policy_model_revision=_QWEN_REVISION,
-            dtype="float32",
-        )
+    tokenizer = AutoTokenizer.from_pretrained(
+        _QWEN_ID,
+        revision=_QWEN_REVISION,
+        local_files_only=True,
     )
     data = load_dataset(
         HH_RLHF_DATASET,
@@ -411,10 +508,19 @@ def test_qwen_hh_token_ids_match_on_a_small_slice() -> None:
         if len(kept) == 8:
             break
     assert len(kept) == 8
-    for row in kept:
-        ours = our_token_ids(loaded.tokenizer, row)
-        trl = trl_conversational_token_ids(loaded.tokenizer, row)
-        assert ours["chosen_cut"] == ours["rejected_cut"] == trl["prompt_len"]
-        assert ours["prompt"][: trl["prompt_len"]] == trl["prompt"]
-        assert ours["chosen"] == trl["chosen"]
-        assert ours["rejected"] == trl["rejected"]
+    eos_id = tokenizer.eos_token_id
+    assert isinstance(eos_id, int)
+    for index, row in enumerate(kept):
+        ours = our_token_ids(tokenizer, row)
+        _assert_row_ids(tokenizer, row)
+        prompt_ids = ours["prompt"]
+        endings = [cursor for cursor, token in enumerate(prompt_ids) if token == eos_id]
+        assert endings, f"row {index} prompt has no turn-ending eos"
+        for cursor in endings:
+            assert cursor + 1 < len(prompt_ids)
+            assert tokenizer.decode([prompt_ids[cursor + 1]]) == "\n"
+        assert "system" in tokenizer.decode(prompt_ids[:12])
+        print(
+            f"row {index} prompt=pass chosen=pass rejected=pass "
+            f"lengths {len(prompt_ids)}/{len(ours['chosen'])}/{len(ours['rejected'])}"
+        )

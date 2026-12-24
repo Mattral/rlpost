@@ -71,6 +71,7 @@ _INT_MIN = {
     "dev_size": 0,
     "seed": 0,
     "max_length": 1,
+    "max_prompt_length": 1,
     "steps": 1,
     "micro_batch_size": 1,
     "gradient_accumulation_steps": 1,
@@ -124,6 +125,10 @@ class DPOCompareSpec(BaseConfig):
     The optimizer batch is ``micro_batch_size * gradient_accumulation_steps``.
     ``slice_size`` must be a multiple of that batch so both trainers
     restart each epoch on the same row.
+
+    ``truncation_mode`` is ``keep_start``. TRL 1.17.1 defaults to that
+    and deprecates ``keep_end``. ``max_prompt_length`` is this runner's
+    cap. ``DPOConfig`` has no such field.
     """
 
     trainer: Literal["ours", "trl"]
@@ -136,6 +141,8 @@ class DPOCompareSpec(BaseConfig):
     dev_size: int
     seed: int
     max_length: int
+    max_prompt_length: int
+    truncation_mode: Literal["keep_start"]
     learning_rate: float
     betas: tuple[float, float]
     eps: float
@@ -300,7 +307,9 @@ def trl_config_from_spec(spec: DPOCompareSpec) -> DPOConfig:
     The scheduler is constant with no warmup. ``use_cpu`` follows
     ``device``. ``bf16`` and ``fp16`` follow ``dtype``. Dropout is
     disabled. The loss is sigmoid. ``per_device_train_batch_size`` is
-    the micro-batch size.
+    the micro-batch size. ``max_length`` and ``truncation_mode`` come
+    from the spec. TRL 1.17.1 ``DPOConfig`` has no ``max_prompt_length``,
+    so this config does not receive one.
     """
     optimizer_batch_size(spec.micro_batch_size, spec.gradient_accumulation_steps)
     return DPOConfig(
@@ -334,7 +343,7 @@ def trl_config_from_spec(spec: DPOCompareSpec) -> DPOConfig:
         precompute_ref_log_probs=False,
         gradient_checkpointing=False,
         f_divergence_type="reverse_kl",
-        truncation_mode="keep_start",
+        truncation_mode=spec.truncation_mode,
         max_length=spec.max_length,
         seed=spec.seed,
         dataloader_pin_memory=False,
@@ -499,23 +508,48 @@ def generation_record(
     return _decoding_settings(raw, pad_token_id, eos_token_id)
 
 
-def _reject_prompt_that_fills_max_length(
+def _sequence_lengths(tokenizer: object, row: PreferenceRow) -> tuple[int, int, int]:
+    """Unsliced prompt, chosen, and rejected lengths. Nothing is cut."""
+    prompt = row.prompt_dicts()
+    return (
+        len(chat_prompt_ids(tokenizer, prompt)),
+        len(chat_completion_ids(tokenizer, prompt, row.chosen)),
+        len(chat_completion_ids(tokenizer, prompt, row.rejected)),
+    )
+
+
+def require_no_truncation(
     tokenizer: object,
     rows: tuple[PreferenceRow, ...] | list[PreferenceRow],
+    *,
     max_length: int,
+    max_prompt_length: int,
 ) -> None:
-    """TRL ``keep_start`` drops a prompt that fills ``max_length``.
+    """Raise when a train row would be shortened or dropped.
 
-    Our loader drops a row only when a length is greater than
-    ``max_length``. A prompt of exactly that length would stay in our
-    slice and leave TRL's. Raise instead of training on two slices.
+    Both trainers call this before the loop. A full row longer than
+    ``max_length`` is what the collators slice. A prompt that fills
+    ``max_length`` is what TRL ``keep_start`` drops. A prompt that fills
+    ``max_prompt_length`` fails here. ``DPOConfig`` has no prompt cap,
+    so this function is the check.
     """
-    for row in rows:
-        prompt_len = len(chat_prompt_ids(tokenizer, row.prompt_dicts()))
+    for index, row in enumerate(rows):
+        prompt_len, chosen_len, rejected_len = _sequence_lengths(tokenizer, row)
+        if chosen_len > max_length or rejected_len > max_length:
+            raise ValueError(
+                f"train row {index} would be truncated. "
+                f"chosen length {chosen_len}, rejected length {rejected_len}, "
+                f"max_length {max_length}."
+            )
         if prompt_len >= max_length:
             raise ValueError(
-                "TRL 1.17.1 drops a prompt that fills max_length. "
-                f"A train row has prompt length {prompt_len} and max_length is {max_length}."
+                "TRL 1.17.1 keep_start drops a prompt that fills max_length. "
+                f"Train row {index} has prompt length {prompt_len} and max_length is {max_length}."
+            )
+        if prompt_len >= max_prompt_length:
+            raise ValueError(
+                f"train row {index} prompt length {prompt_len} fills "
+                f"max_prompt_length {max_prompt_length}."
             )
 
 
@@ -534,15 +568,38 @@ def _place(spec: DPOCompareSpec) -> torch.device:
     return torch.device("cpu")
 
 
-def _peak_memory(device: torch.device) -> int | None:
-    if device.type != "cuda":
-        return None
-    return int(torch.cuda.max_memory_allocated(device))
+def measure_train(device: torch.device, train):
+    """Time ``train`` and the CUDA peak it allocates.
 
-
-def _reset_peak(device: torch.device) -> None:
+    Both runners pass the optimizer loop and nothing else. Model load,
+    dataset preparation, and tokenization stay outside this call. On
+    CPU the peak is null and no CUDA API is called. On CUDA the clock
+    waits for the device before and after ``train``.
+    """
     if device.type == "cuda":
+        torch.cuda.synchronize(device)
         torch.cuda.reset_peak_memory_stats(device)
+    started = time.perf_counter()
+    result = train()
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elapsed = time.perf_counter() - started
+    peak = int(torch.cuda.max_memory_allocated(device)) if device.type == "cuda" else None
+    return result, elapsed, peak
+
+
+def _assert_collate_kept_every_token(
+    tokenizer: object,
+    rows: list[PreferenceRow],
+    collated: dict[str, torch.Tensor],
+) -> None:
+    """The collator slice is a no-op when ``require_no_truncation`` passed."""
+    chosen = sum(_sequence_lengths(tokenizer, row)[1] for row in rows)
+    rejected = sum(_sequence_lengths(tokenizer, row)[2] for row in rows)
+    if int(collated["chosen_attention_mask"].sum()) != chosen:
+        raise RuntimeError("the chosen collate truncated a row")
+    if int(collated["rejected_attention_mask"].sum()) != rejected:
+        raise RuntimeError("the rejected collate truncated a row")
 
 
 def _train_ours(
@@ -559,24 +616,30 @@ def _train_ours(
     trainer.optimizer = AdamW(policy.parameters(), **optimizer_kwargs(spec))
     collate = chat_pairs(tokenizer, max_length=spec.max_length, pad_token_id=pad_token_id)
     batch = optimizer_batch_size(spec.micro_batch_size, spec.gradient_accumulation_steps)
-    repro.seed_everything(spec.seed)
-    losses: list[float] = []
-    _reset_peak(device)
-    started = time.perf_counter()
+    prepared = []
     for step in range(spec.steps):
         indexes = sequential_row_indexes(len(rows), batch, step)
-        collated = collate([rows[index] for index in indexes])
-        metrics = trainer.train_token_step(
-            collated["chosen_ids"],
-            collated["chosen_attention_mask"],
-            collated["chosen_completion_mask"],
-            collated["rejected_ids"],
-            collated["rejected_attention_mask"],
-            collated["rejected_completion_mask"],
-        )
-        losses.append(metrics.dpo_loss)
-    elapsed = time.perf_counter() - started
-    return losses, elapsed, _peak_memory(device)
+        picked = [rows[index] for index in indexes]
+        collated = collate(picked)
+        _assert_collate_kept_every_token(tokenizer, picked, collated)
+        prepared.append(collated)
+    repro.seed_everything(spec.seed)
+
+    def _steps() -> list[float]:
+        step_losses: list[float] = []
+        for collated in prepared:
+            metrics = trainer.train_token_step(
+                collated["chosen_ids"],
+                collated["chosen_attention_mask"],
+                collated["chosen_completion_mask"],
+                collated["rejected_ids"],
+                collated["rejected_attention_mask"],
+                collated["rejected_completion_mask"],
+            )
+            step_losses.append(metrics.dpo_loss)
+        return step_losses
+
+    return measure_train(device, _steps)
 
 
 def _train_trl(
@@ -586,7 +649,7 @@ def _train_trl(
     tokenizer: object,
     rows: tuple[PreferenceRow, ...],
     device: torch.device,
-) -> tuple[list[float], float, int | None]:
+) -> tuple[list[float], float, int | None, dict[str, object]]:
     dataset = Dataset.from_list([trl_example(row) for row in rows])
     optimizer = AdamW(policy.parameters(), **optimizer_kwargs(spec))
     trainer = _OrderedDPO(
@@ -597,15 +660,65 @@ def _train_trl(
         processing_class=tokenizer,
         optimizers=(optimizer, None),
     )
+    _assert_trl_kept_every_token(trainer.train_dataset, tokenizer, rows)
+    config_record = effective_dpo_config(trainer.args)
     repro.seed_everything(spec.seed)
-    _reset_peak(device)
-    started = time.perf_counter()
-    trainer.train()
-    elapsed = time.perf_counter() - started
+
+    def _steps() -> None:
+        trainer.train()
+
+    _ignored, elapsed, peak = measure_train(device, _steps)
     losses = [float(row["loss"]) for row in trainer.state.log_history if "loss" in row]
     if len(losses) != spec.steps:
         raise RuntimeError(f"TRL logged {len(losses)} losses, expected {spec.steps}.")
-    return losses, elapsed, _peak_memory(device)
+    return losses, elapsed, peak, config_record
+
+
+def _assert_trl_kept_every_token(
+    dataset: object, tokenizer: object, rows: tuple[PreferenceRow, ...]
+) -> None:
+    """``_prepare_dataset`` kept every row and did not shorten it.
+
+    The collator truncates later, only when a stored row is longer than
+    ``max_length``. ``require_no_truncation`` already rejected that.
+    A shorter stored row means the prompt was not a prefix of the
+    completion, so the two trainers would not see the same ids.
+    """
+    if len(dataset) != len(rows):
+        raise RuntimeError(f"TRL kept {len(dataset)} rows and the loader kept {len(rows)}.")
+    for example, row in zip(dataset, rows, strict=True):
+        _prompt_len, chosen_len, rejected_len = _sequence_lengths(tokenizer, row)
+        stored_chosen = len(example["prompt_ids"]) + len(example["chosen_ids"])
+        stored_rejected = len(example["prompt_ids"]) + len(example["rejected_ids"])
+        if stored_chosen != chosen_len or stored_rejected != rejected_len:
+            raise RuntimeError(
+                "TRL stored a different length than the unsliced chat template. "
+                f"chosen {stored_chosen} vs {chosen_len}, "
+                f"rejected {stored_rejected} vs {rejected_len}."
+            )
+
+
+def _json_ready(value: object) -> object:
+    """A JSON value. Nested objects that are not JSON become strings."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, dict):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_ready(item) for item in value]
+    return str(value)
+
+
+def effective_dpo_config(config: DPOConfig) -> dict[str, object]:
+    """The ``DPOConfig`` after ``__post_init__``, as a JSON object.
+
+    This is the config the TRL trainer holds. ``max_prompt_length`` is
+    absent: TRL 1.17.1 ``DPOConfig`` has no such field.
+    """
+    ready = _json_ready(config.to_dict())
+    if not isinstance(ready, dict):
+        raise TypeError(f"DPOConfig.to_dict() did not become an object, got {type(ready).__name__}")
+    return ready
 
 
 def _save_weights(policy: torch.nn.Module, tokenizer: object, checkpoint_dir: str) -> str:
@@ -628,6 +741,7 @@ def _run_record(
     peak_cuda_memory_bytes: int | None,
     pad_token_id: int,
     eos_token_id: int,
+    dpo_config: dict[str, object] | None,
 ) -> dict[str, object]:
     batch = optimizer_batch_size(spec.micro_batch_size, spec.gradient_accumulation_steps)
     return {
@@ -651,6 +765,10 @@ def _run_record(
         "provenance": provenance,
         "dataset": dataset_record,
         "trainer": spec.trainer,
+        "max_length": spec.max_length,
+        "max_prompt_length": spec.max_prompt_length,
+        "truncation_mode": spec.truncation_mode,
+        "dpo_config": dpo_config,
         "micro_batch_size": spec.micro_batch_size,
         "gradient_accumulation_steps": spec.gradient_accumulation_steps,
         "effective_batch_size": batch,
@@ -684,8 +802,9 @@ def run_dpo_compare(
     ``rows`` skips the Hub dataset download. The model id is loaded
     from disk when it is a directory, or when ``local_files_only`` is
     set. ``device=cuda`` places the modules on ``cuda:0`` and fails
-    when they are somewhere else. The clock covers the optimizer loop
-    only. Peak CUDA memory is null on CPU.
+    when they are somewhere else. ``measure_train`` covers the
+    optimizer loop only. Peak CUDA memory is null on CPU. A row that
+    would be truncated raises before that loop.
     """
     if not isinstance(spec, DPOCompareSpec):
         raise TypeError(f"spec must be DPOCompareSpec, got {type(spec).__name__}")
@@ -698,7 +817,13 @@ def run_dpo_compare(
     provenance = run_provenance(policy)
     require_cuda0(spec.device, str(provenance["device"]))
     preferences = load_preferences(config, loaded.tokenizer, rows=rows)
-    _reject_prompt_that_fills_max_length(loaded.tokenizer, preferences.train, spec.max_length)
+    require_no_truncation(
+        loaded.tokenizer,
+        preferences.train,
+        max_length=spec.max_length,
+        max_prompt_length=spec.max_prompt_length,
+    )
+    dpo_config = None
     if spec.trainer == "ours":
         losses, elapsed, peak = _train_ours(
             spec,
@@ -710,7 +835,7 @@ def run_dpo_compare(
             device,
         )
     else:
-        losses, elapsed, peak = _train_trl(
+        losses, elapsed, peak, dpo_config = _train_trl(
             spec,
             policy,
             reference,
@@ -730,6 +855,7 @@ def run_dpo_compare(
         peak_cuda_memory_bytes=peak,
         pad_token_id=loaded.pad_token_id,
         eos_token_id=loaded.eos_token_id,
+        dpo_config=dpo_config,
     )
     _atomic_json(Path(spec.output_dir) / "run.json", payload)
     return payload
