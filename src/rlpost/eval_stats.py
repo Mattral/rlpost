@@ -9,9 +9,10 @@ Length control uses token counts. Let ``d`` be the policy length minus
 the baseline length. Let ``s`` be the sample standard deviation of
 ``d``, divisor ``n - 1``. The covariate is ``z = d / s``. It is not
 mean-centered, so ``z = 0`` is equal token length. Least squares fits
-``w = a + b z``. ``a`` is the length-controlled win rate. ``b`` is the
-change in win per standard deviation of the length gap. The reported
-fraction is the share of prompts with ``|d| < 0.25 s``.
+``w = a + b z``. ``a`` is the length-controlled win rate, reported
+unclipped. It is not forced into ``[0, 1]``. ``b`` is the change in
+win per standard deviation of the length gap. The reported fraction
+is the share of prompts with ``|d| < 0.25 s``.
 
 The prompt bootstrap draws one index vector and applies it to every
 seed. Three seeds are not a bootstrap cluster. The across-seed standard
@@ -54,7 +55,8 @@ class WinRate:
 class LengthControlledWinRate:
     """Least squares of the win on the standardized token-length gap.
 
-    ``intercept`` is the fitted win at equal token length.
+    ``intercept`` is the fitted win at equal token length. It is
+    reported unclipped. It is not forced into ``[0, 1]``.
     ``slope`` is the fitted change per sample standard deviation of
     ``length_policy - length_baseline``. ``fraction_abs_d_below_quarter_sd``
     is the share of prompts with absolute gap below a quarter of that
@@ -242,9 +244,10 @@ def length_controlled_win_rate(
     difference ``d`` is policy minus baseline. ``s`` is ``d``'s sample
     standard deviation, divisor ``n - 1``. The regression covariate is
     ``d / s``, not ``(d - mean(d)) / s``. Mean-centering would make the
-    intercept equal the raw win rate for every slope. A constant ``d``,
-    including fewer than two prompts, raises ``ValueError``. It does
-    not return NaN.
+    intercept equal the raw win rate for every slope. The intercept is
+    reported unclipped. It is not forced into ``[0, 1]``. A constant
+    ``d``, including fewer than two prompts, raises ``ValueError``.
+    It does not return NaN.
     """
     rates = win_rate(score_policy, score_baseline, identical)
     n = len(rates.contribution)
