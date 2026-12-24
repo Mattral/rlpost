@@ -2644,7 +2644,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - Notes:
   - 2026-12-24. Split. S1.3a is the statistics. S1.3b is the scorer wrapper. S1.3c is the eval runner. The pilot is not renamed.
 
-### [~] S1.3a evaluation statistics
+### [x] S1.3a evaluation statistics
 - Depends on: none. Branch `feat/S1.3a-eval-stats`. CPU. No models.
 - `src/rlpost/eval_stats.py` is pure functions. No model, no tokenizer, no dataset.
 - `win_rate` is 1 when the policy score is higher, 0 when it is lower, and 0.5 on a tie. An identical completion string is a tie even when the scores differ. The result also has the identical-output rate and the tie rate.
@@ -2653,6 +2653,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - `tost_equivalence` is the two one-sided t tests on a vector of differences.
 - Notes:
   - 2026-12-24. In progress.
+  - 2026-12-24. Done on CPU. No model. Identical completion strings are ties even when the scores differ. All ties give 0.5. A policy that always scores higher gives 1. The length covariate is the token gap divided by its sample standard deviation, not mean-centered. On the four-row length-only fixture the intercept is 0.5 and the raw rate is 0.75. A win that ignores length keeps the raw rate. A constant length difference raises. The bootstrap uses one local NumPy generator and the same prompt indexes for every seed. It does not touch the global RNG and it does not resample the seeds. The across-seed standard deviation is the sample standard deviation of the seed-level means. The Bernoulli check is 200 prompts, 100 trials, a fair coin, 10000 resamples, seed 11, and it requires coverage in [0.85, 0.99]. TOST matches the df=2 closed form. A zero standard deviation is a point mass. spec.seed 1, 2, and 3 keep the same train rows and the same held-out rows, and `dataset.seed` is 42. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 386 passed, 7 deselected in 198.29s. Ruff check and ruff format check passed. `scripts/s1_4_tost_power.py` is unchanged. Qwen, the L4, and the 1e-4 claim line are not this result.
 
 ### [ ] S1.3b scorer wrapper
 - Depends on: the reward model already in the repo. Not this branch. Not the pilot. The pilot keeps the heading `S1.3b Pilot`.
