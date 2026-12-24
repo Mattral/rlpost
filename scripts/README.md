@@ -30,3 +30,11 @@ python scripts/s1_4_tost_power.py --seed-sd SEED_SD --lift LIFT
 ```
 
 `docs/PREREGISTRATION.md` cites the file. The thresholds there stay proposed.
+
+`s1_2c1_memory.py` writes allocator byte counts for one DPO step and one PPO step on a tiny Llama with vocab 151936. From the repository root, with the cu126 environment:
+
+```
+python scripts/s1_2c1_memory.py
+```
+
+The script writes `benchmarks/results/s1.2c1-memory.json`. That file is sizing data, not a benchmark. It is not a Qwen2.5-0.5B run.
