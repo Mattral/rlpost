@@ -79,6 +79,7 @@ class TestOptimizationConfig:
         assert config.learning_rate == 1e-5
         assert config.weight_decay == 0.01
         assert config.max_grad_norm == 1.0
+        assert config.gradient_accumulation_steps == 1
 
     def test_learning_rate_validation(self) -> None:
         """Verify learning rate must be positive."""
@@ -92,6 +93,16 @@ class TestOptimizationConfig:
         assert OptimizationConfig(weight_decay=0.0).weight_decay == 0.0
         with pytest.raises(ValueError):
             OptimizationConfig(weight_decay=-0.01)
+
+    def test_gradient_accumulation_steps_is_an_int_at_least_one(self) -> None:
+        """A bool is an int subclass and is not a step count."""
+        assert OptimizationConfig(gradient_accumulation_steps=2).gradient_accumulation_steps == 2
+        with pytest.raises(ValueError):
+            OptimizationConfig(gradient_accumulation_steps=0)
+        with pytest.raises(ValueError, match="int"):
+            OptimizationConfig(gradient_accumulation_steps=True)
+        with pytest.raises(ValueError, match="int"):
+            OptimizationConfig(gradient_accumulation_steps=1.5)
 
 
 class TestAlignmentConfig:

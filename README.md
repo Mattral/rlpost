@@ -10,6 +10,8 @@ The repository was formerly [Improving-LLM-Models-with-RLHF-PPO-DPO](https://git
 
 The sigmoid DPO loss and the policy gradients match TRL 1.17.1 `DPOTrainer._compute_loss` in [tests/test_dpo_engine.py](tests/test_dpo_engine.py). DPO keeps a frozen copy of the policy as the reference.
 
+DPO gradient accumulation splits one optimizer batch into equal micro-batches, scales each micro-loss by its share of the pairs, and clips once. Equal sizes match one full-batch step and match TRL 1.17.1 at accumulation 2 and 4. A count that does not divide the batch raises. Ragged sizes are measured and are not a training run. That is [tests/test_s1_2c2_grad_accum.py](tests/test_s1_2c2_grad_accum.py).
+
 GAE is the closed-form backward recursion in [tests/test_gae.py](tests/test_gae.py).
 
 The clipped policy loss and the value loss match the closed form in [tests/test_ppo_loss.py](tests/test_ppo_loss.py). Entropy in that file is the mean of TRL 1.17.1 `entropy_from_logits` on the rows the response mask keeps.

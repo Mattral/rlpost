@@ -134,6 +134,7 @@ from rlpost.config import (
     AlignmentConfig,
     OptimizationConfig,
     TrainingConfig,
+    reject_gradient_accumulation,
 )
 from rlpost.ops import clip_gradients, gather_logprobs, padding_attention, response_token_mask
 from rlpost.repro import frozen_reference_copy
@@ -1152,7 +1153,8 @@ def run_ppo_training(
     ``top_p`` 1, so the draw is the full softmax. EOS id is 2 and pad id
     is 0. When ``checkpoint_path`` is set, the checkpoint is written
     once, at the end of this call. ``trainer_state`` is
-    ``kl_coefficient``.
+    ``kl_coefficient``. ``gradient_accumulation_steps`` above 1 raises.
+    ``run-ppo`` does not accumulate.
 
     Args:
         trainer: PPO trainer. Policy and value are trained. The reference
@@ -1169,6 +1171,7 @@ def run_ppo_training(
     """
     if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
         raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
+    reject_gradient_accumulation(trainer.config, "run-ppo")
     if (
         isinstance(max_response_length, bool)
         or not isinstance(max_response_length, int)
