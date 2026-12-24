@@ -642,7 +642,7 @@ here is a result. S0.6f is optional and does not change the order of S0.6b–e.
     tolerance for the logsumexp gather, and the peak-memory difference against
     this gather. Those two numbers are not measured yet.
   - 2026-12-23. The implementation is S1.2c-1. This item stays open. Not started.
-  - 2026-12-24. The S1.2c-1 logsumexp trial was reverted. `gather_logprobs` still calls `F.log_softmax`. The peak is in `benchmarks/results/s1.2c1-memory.json`. This item stays open.
+  - 2026-12-24. S1.2c-1 is closed. The logsumexp change was reverted. `gather_logprobs` still calls `F.log_softmax`. The peak is in `benchmarks/results/s1.2c1-memory.json`. The vocab-128 peak and a new bf16 tolerance named in this item were not measured.
 
 ### [x] S0.7 Classic RLHF edge-case tests
 Cover:
@@ -2572,14 +2572,15 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     `train_sampling_strategy` stays `"random"` and is not what orders
     the rows.
 
-### [ ] S1.2c-1 gather_logprobs memory fix
-- Depends on: S0.6a. This is the S0.6f work. Its own PR.
-- Inside `gather_logprobs`, upcast the shifted logits to fp32 and return `gathered_logit - logsumexp` over the vocabulary. Do not materialize the `[B, T-1, V]` log-probability tensor.
+### [x] S1.2c-1 gather_logprobs memory fix
+- Closed in PR #42. Outcome: fp32 `gathered_logit - logsumexp` did not clear the kill line and was reverted. `gather_logprobs` still calls `F.log_softmax`. The record is `benchmarks/results/s1.2c1-memory.json`, labelled sizing data, not a benchmark.
+- Depends on: S0.6a. This is the S0.6f work.
+- Inside `gather_logprobs`, upcast the shifted logits to fp32 and return `gathered_logit - logsumexp` over the vocabulary. Do not materialize the `[B, T-1, V]` log-probability tensor. That change was tried and reverted. It is not in the code.
 - Re-measure the bf16 tolerance against the fp32 gather, and record the peak memory difference on the tiny model (2 layers, hidden 32, vocab 128).
 - Notes:
   - 2026-12-23. Not implemented. `gather_logprobs` still calls `F.log_softmax` on the shifted logits and gathers, which builds `[B, T-1, V]`. For 64 sequences, 512 tokens, and vocab 151936, fp32, the `[B, T, V]` logits are 19914555392 bytes, which is 18.546875 GiB and 19.914555392 GB. The shifted tensor is 19875659776 bytes. That is the product of those dimensions and 4 bytes per element. The tensor was not allocated. The ~20 GB figure is that product, rounded. The live peak is still unmeasured, including the tiny-model peak in the S0.6f notes.
   - 2026-12-24. In progress. The log_softmax sizing run is `benchmarks/results/s1.2c1-memory.json`. It is sizing data, not a benchmark. Peaks in later notes cite that file.
-  - 2026-12-24. fp32 `gathered_logit - logsumexp` was measured with grad on the P2000: DPO `train_token_step`, B=4, T=512, the tiny Llama in that file. The full-step peak is 6392406528 bytes (`logsumexp_trial` in `benchmarks/results/s1.2c1-memory.json`). The kill line is 10% under 6398444032. The measured peak is 6037504 bytes under that baseline, and backward is what set the peak. The gather change was reverted. `gather_logprobs` still calls `F.log_softmax`. No other design was tried. The file is sizing data, not a benchmark.
+  - 2026-12-24. Closed. fp32 `gathered_logit - logsumexp` was measured with grad on the P2000: DPO `train_token_step`, B=4, T=512, the tiny Llama in that file. The full-step peak is 6392406528 bytes (`logsumexp_trial` in `benchmarks/results/s1.2c1-memory.json`). The kill line is 10% under 6398444032. The measured peak is 6037504 bytes under that baseline, and backward is what set the peak. The gather change was reverted. `gather_logprobs` still calls `F.log_softmax`. No other design was tried. The file is sizing data, not a benchmark. PPO's measured costs from the same file are for S1.2c-2. They are not a change here. The tiny-model numbers do not transfer to Qwen2.5-0.5B.
 
 ### [ ] S1.2c-2 gradient accumulation
 - Depends on: S1.2a. Its own PR. Not this branch.
@@ -2588,6 +2589,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - Extend `tests/test_s1_2a_dpo_trajectory.py` with two more matched runs, both sides on the same setting. (a) `max_grad_norm` binds: the clip is below the measured gradient norm of that run. (b) A higher learning rate, where the loss moves substantially across the steps. S1.2a's learning rate is 2e-5. At that rate the step-0 loss is 6.93147182464599609375e-01 and the step-31 loss is 6.83543384075164794922e-01.
 - Notes:
   - 2026-12-23. Not implemented. On the S1.2a matched run, `max_grad_norm` 1.0 is the clip and the failure check uses 1e-3, which moves the loss. A matched run where the clip is below the measured gradient norm is still open. The higher learning rate is still open. Accumulation above 1 is still open.
+  - 2026-12-24. PPO costs measured for this item, not implemented here. Source: `benchmarks/results/s1.2c1-memory.json`, sizing data, not a benchmark. Tiny Llama, vocab 151936, hidden 32, 2 layers, fp32, P2000, B=4, T=512, temperature 1.0. `reference_forward_to_gather_bytes` is 1245708288, the `logits / temperature` copy. `entropy_live_delta_bytes` is 2484458496, two `[B, T-1, V]` tensors. The product `[4, 511, V]` in that file is 1242228736. The B=8 full-step figure is 25077746688 bytes, 25.08 GB to two decimals. It is an unrun estimate: `b8_estimate.ran` is false, and the formula scales the bytes above the resident weights from the B=4 peak. B=8 was not run. These tiny-model numbers do not transfer to Qwen2.5-0.5B. That model's weights, gradients, AdamW moments, and activations are not this file. The micro-batch size is measured on the L4 with Qwen2.5-0.5B. It is not extrapolated from this file.
 
 ### [ ] S1.2c-3 Harness
 - Depends on: S1.2a, S1.2b, S1.2c-1, and S1.2c-2. Its own PR. Not this branch.
@@ -2748,3 +2750,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-23 · S1.2c · Split into S1.2c-1 (gather_logprobs memory), S1.2c-2 (gradient accumulation), and S1.2c-3 (the harness). Each is its own PR. · 59b16d7
 - 2026-12-23 · S1.2b · Greedy generate matches the uncached rollout argmax on tiny_lm. The attention mask is explicit. bf16 is not measured. 343 passed. · ad1476c
 - 2026-12-23 · S1.2b · Decoding settings are passed on every call and do not follow the checkpoint generation_config. Each row is ended_with_eos or truncated_at_max_new_tokens. 346 passed. · 91f43de
+- 2026-12-24 · S1.2c-1 · Closed. fp32 logsumexp did not clear the 10% kill line and was reverted. `gather_logprobs` still calls `F.log_softmax`. The JSON is sizing data, not a benchmark. PPO costs are recorded for S1.2c-2. The 25.08 GB B=8 figure is an unrun estimate. · #42
