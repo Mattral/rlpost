@@ -642,6 +642,7 @@ here is a result. S0.6f is optional and does not change the order of S0.6b–e.
     tolerance for the logsumexp gather, and the peak-memory difference against
     this gather. Those two numbers are not measured yet.
   - 2026-12-23. The implementation is S1.2c-1. This item stays open. Not started.
+  - 2026-12-24. The S1.2c-1 logsumexp trial was reverted. `gather_logprobs` still calls `F.log_softmax`. The peak is in `benchmarks/results/s1.2c1-memory.json`. This item stays open.
 
 ### [x] S0.7 Classic RLHF edge-case tests
 Cover:
@@ -2571,13 +2572,14 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     `train_sampling_strategy` stays `"random"` and is not what orders
     the rows.
 
-### [~] S1.2c-1 gather_logprobs memory fix
-- Depends on: S0.6a. This is the S0.6f work. Branch `test/S1.2c-1-gather-memory`.
+### [ ] S1.2c-1 gather_logprobs memory fix
+- Depends on: S0.6a. This is the S0.6f work. Its own PR.
 - Inside `gather_logprobs`, upcast the shifted logits to fp32 and return `gathered_logit - logsumexp` over the vocabulary. Do not materialize the `[B, T-1, V]` log-probability tensor.
 - Re-measure the bf16 tolerance against the fp32 gather, and record the peak memory difference on the tiny model (2 layers, hidden 32, vocab 128).
 - Notes:
   - 2026-12-23. Not implemented. `gather_logprobs` still calls `F.log_softmax` on the shifted logits and gathers, which builds `[B, T-1, V]`. For 64 sequences, 512 tokens, and vocab 151936, fp32, the `[B, T, V]` logits are 19914555392 bytes, which is 18.546875 GiB and 19.914555392 GB. The shifted tensor is 19875659776 bytes. That is the product of those dimensions and 4 bytes per element. The tensor was not allocated. The ~20 GB figure is that product, rounded. The live peak is still unmeasured, including the tiny-model peak in the S0.6f notes.
   - 2026-12-24. In progress. The log_softmax sizing run is `benchmarks/results/s1.2c1-memory.json`. It is sizing data, not a benchmark. Peaks in later notes cite that file.
+  - 2026-12-24. fp32 `gathered_logit - logsumexp` was measured with grad on the P2000: DPO `train_token_step`, B=4, T=512, the tiny Llama in that file. The full-step peak is 6392406528 bytes (`logsumexp_trial` in `benchmarks/results/s1.2c1-memory.json`). The kill line is 10% under 6398444032. The measured peak is 6037504 bytes under that baseline, and backward is what set the peak. The gather change was reverted. `gather_logprobs` still calls `F.log_softmax`. No other design was tried. The file is sizing data, not a benchmark.
 
 ### [ ] S1.2c-2 gradient accumulation
 - Depends on: S1.2a. Its own PR. Not this branch.
