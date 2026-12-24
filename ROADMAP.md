@@ -2755,3 +2755,4 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-23 · S1.2b · Greedy generate matches the uncached rollout argmax on tiny_lm. The attention mask is explicit. bf16 is not measured. 343 passed. · ad1476c
 - 2026-12-23 · S1.2b · Decoding settings are passed on every call and do not follow the checkpoint generation_config. Each row is ended_with_eos or truncated_at_max_new_tokens. 346 passed. · 91f43de
 - 2026-12-24 · S1.2c-1 · Closed. fp32 logsumexp did not clear the 10% kill line and was reverted. `gather_logprobs` still calls `F.log_softmax`. The JSON is sizing data, not a benchmark. PPO costs are recorded for S1.2c-2. The 25.08 GB B=8 figure is an unrun estimate. · #42
+- 2026-12-24 · S1.2c-2 · DPO accumulates equal micro-batches, clips once, and matches the full-batch mean. TRL's ragged 1/N gap is recorded, not copied. 359 passed. · #43
