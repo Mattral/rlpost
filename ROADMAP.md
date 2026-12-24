@@ -2554,6 +2554,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-23. Prerequisites, not implemented. The text below is the record of that day. The work list is S1.2c-1, S1.2c-2, and S1.2c-3.
   - 2026-12-24. S1.2c-1 is closed. S1.2c-2 is done. S1.2c-3 is not started.
   - 2026-12-24. S1.2c-3 is split into S1.2c-3a and S1.2c-3b. Each is its own PR. The work list is those two items. The notes stay here.
+  - 2026-12-24. S1.2c-3a is done. S1.2c-3b is not started.
     (a) Micro-batching with `gradient_accumulation_steps`. The field
     is explicit and validated, with code and a test, plus a parity
     test against TRL's loss normalisation under accumulation. There
@@ -2603,7 +2604,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-23. Moved out of S1.2c. Not implemented. The earlier harness notes stay on S1.2.
   - 2026-12-24. Split. S1.2c-3a is the dpo-compare runner. S1.2c-3b is the Modal wrapper. The divisibility raise for DPO accumulation is already in `run_dpo_training` and `train_token_step`. It does not wait on this harness.
 
-### [~] S1.2c-3a dpo-compare runner
+### [x] S1.2c-3a dpo-compare runner
 - Depends on: S1.2a, S1.2b, S1.2c-1, and S1.2c-2. Branch `feat/S1.2c-3a-dpo-compare`.
 - One YAML spec, `extra=forbid`, runs our DPO or TRL 1.17.1 DPO. The fields are the trainer, model id and revision, dataset id and revision, slice, held-out, and dev sizes, seed, max length, constant learning rate, Adam betas and eps, weight decay, clip, beta, steps, micro-batch size, gradient accumulation, device, dtype, output dir, and checkpoint dir. Each field is read by the runner.
 - The optimizer batch is `micro_batch_size * gradient_accumulation_steps`. `micro_batch_size` must divide that batch. The train slice length must be a multiple of that batch so both trainers walk the same sequential rows.
@@ -2612,6 +2613,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
 - No Modal and no evaluation in this item.
 - Notes:
   - 2026-12-24. In progress. Not implemented.
+  - 2026-12-24. Done on CPU, fp32, a local tiny Llama. TRL 1.17.1 `DPOTrainer._prepare_dataset` tokenizes the rows. A conversational row uses the chat template, with `add_generation_prompt` only on the prompt, and both completions start at the shorter common prefix. A raw HH string is plain text: `extract_prompt` splits it and the trainer appends `eos_token`. `_prepare_dataset` does not skip a dataset that already has `prompt_ids`. On the local HH rows the parsed messages match our ids token for token. The raw strings do not. The runner feeds TRL the parsed messages. Our tokenizer is unchanged. Both sides use a frozen copy of the policy, dropout off, and a sequential walk. The two specs differ only in `trainer`. Eight steps, micro-batch 2, accumulation 2. Losses and final weights match within 1e-6. `device=cuda` fails unless `provenance.device` is `cuda:0`. `pytest -o addopts= -q -m 'not slow and not gpu'` printed 368 passed, 7 deselected in 215.91s. Ruff check and ruff format check passed. The slow Qwen token check was not run. Qwen on the L4, bf16, and the 1e-4 claim line are not this result.
 
 ### [ ] S1.2c-3b Modal wrapper
 - Depends on: S1.2c-3a. Its own PR. Not this branch.
@@ -2771,3 +2773,5 @@ Append one line per finished item: `YYYY-MM-DD · <item-id> · <outcome> · <PR/
 - 2026-12-23 · S1.2b · Decoding settings are passed on every call and do not follow the checkpoint generation_config. Each row is ended_with_eos or truncated_at_max_new_tokens. 346 passed. · 91f43de
 - 2026-12-24 · S1.2c-1 · Closed. fp32 logsumexp did not clear the 10% kill line and was reverted. `gather_logprobs` still calls `F.log_softmax`. The JSON is sizing data, not a benchmark. PPO costs are recorded for S1.2c-2. The 25.08 GB B=8 figure is an unrun estimate. · #42
 - 2026-12-24 · S1.2c-2 · DPO accumulates equal micro-batches, clips once, and matches the full-batch mean. TRL's ragged 1/N gap is recorded, not copied. 359 passed. · #43
+- 2026-12-24 · S1.2c-3 · Split into S1.2c-3a (dpo-compare runner) and S1.2c-3b (Modal wrapper). Each is its own PR. · 9ec808d
+- 2026-12-24 · S1.2c-3a · One YAML spec runs our DPO or TRL 1.17.1. Parsed HH messages match our token ids. Raw strings do not. CPU fp32, 8 steps, losses and weights within 1e-6. 368 passed. · 76ce860, 9f20ed0

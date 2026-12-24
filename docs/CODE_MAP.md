@@ -157,6 +157,18 @@ Status: the loss, the margin, the accuracy, `dpo_beta`, the completion-token sum
 
 Tests: `tests/test_dpo_engine.py`, `tests/test_dpo_cli.py`, `tests/test_determinism.py`, `tests/test_s1_2c2_grad_accum.py`.
 
+## `src/rlpost/dpo_compare.py`
+
+`DPOCompareSpec` is one YAML run, `extra=forbid`. `trainer` is `ours` or `trl`. The other fields are the model id and a 40-character revision, the dataset id and revision, `slice_size`, `held_out_size`, `dev_size`, `seed`, `max_length`, a constant `learning_rate`, Adam `betas` and `eps`, `weight_decay`, `max_grad_norm`, `beta`, `steps`, `micro_batch_size`, `gradient_accumulation_steps`, `device`, `dtype`, `output_dir`, and `checkpoint_dir`. The optimizer batch is `micro_batch_size * gradient_accumulation_steps`. `micro_batch_size` must divide that batch. `slice_size` must be a multiple of it, so a step never mixes the end of the slice with the start. `python -m rlpost.dpo_compare SPEC.yaml` calls `run_dpo_compare`. The CLI does not.
+
+`run_dpo_compare` loads the model with `load_policy`, so the reference is a frozen copy and dropout is off. `device=cuda` places both modules on `cuda:0` and raises unless `provenance.device` is `cuda:0`. The clock covers the optimizer loop only. Peak CUDA memory is null on CPU. `{output_dir}/run.json` is one schema for both trainers: spec hash, git SHA and dirty flag, versions, the model and dataset ids, generation settings from `generate._decoding_settings`, the per-step loss list, the weights path, the training wall-clock, peak CUDA memory, provenance, the loader record (`rows_examined` and the drop counters), and the micro-batch settings. This runner does not generate.
+
+TRL 1.17.1 `DPOTrainer._prepare_dataset` tokenizes the dataset. A conversational row uses the chat template, with `add_generation_prompt` only on the prompt, and both completions start at the shorter common prefix. A raw string is plain text: `extract_prompt` splits it and the trainer appends `eos_token`. `_prepare_dataset` does not skip a dataset that already has `prompt_ids`. On the local HH rows the parsed messages match our ids token for token, on the prompt and on both completions. The raw strings do not. The runner feeds TRL those messages. Our tokenizer is unchanged. Ours walks `sequential_row_indexes`. TRL uses `SequentialSampler`. `train_sampling_strategy` stays the default. `DPOTrainer.__init__` builds AdamW with the learning rate and weight decay only. The runner replaces that optimizer so `betas` and `eps` are the spec values. TRL receives the same AdamW.
+
+Status: tested on CPU, fp32, a local tiny Llama, eight steps, micro-batch 2, accumulation 2. The two specs differ only in `trainer`. Losses and final weights match within absolute tolerance `1e-6`. One `@pytest.mark.slow` test would download `Qwen/Qwen2.5-0.5B-Instruct` at revision `7ae557604adf67be50417f59c2c2f167def9a775` and compare the same ids on eight parsed rows of one pinned HH train file. The default command does not collect it, and it was not run. See [S1.2c-3a](../ROADMAP.md#s12c-3a-dpo-compare-runner).
+
+Tests: `tests/test_s1_2c3a_dpo_compare.py`.
+
 ## `src/rlpost/ppo_engine.py`
 
 The only PPO implementation. `PPOTrainer` holds a policy, a value model, a frozen reference, and one optimizer.

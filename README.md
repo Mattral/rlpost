@@ -12,6 +12,8 @@ The sigmoid DPO loss and the policy gradients match TRL 1.17.1 `DPOTrainer._comp
 
 DPO gradient accumulation splits one optimizer batch into equal micro-batches, scales each micro-loss by its share of the pairs, and clips once. Equal sizes match one full-batch step and match TRL 1.17.1 at accumulation 2 and 4. A count that does not divide the batch raises. Ragged sizes are measured and are not a training run. That is [tests/test_s1_2c2_grad_accum.py](tests/test_s1_2c2_grad_accum.py).
 
+One YAML spec runs our DPO or TRL 1.17.1 DPO. On a local tiny Llama, eight fp32 steps, the per-step losses and the final weights match within the S1.2a tolerance. That is [tests/test_s1_2c3a_dpo_compare.py](tests/test_s1_2c3a_dpo_compare.py).
+
 GAE is the closed-form backward recursion in [tests/test_gae.py](tests/test_gae.py).
 
 The clipped policy loss and the value loss match the closed form in [tests/test_ppo_loss.py](tests/test_ppo_loss.py). Entropy in that file is the mean of TRL 1.17.1 `entropy_from_logits` on the rows the response mask keeps.
@@ -26,7 +28,7 @@ Greedy completions match the uncached rollout argmax on `tiny_lm`, including a l
 
 ## What is not done
 
-No training benchmark has been run. The open harness is [S1.2c-3](ROADMAP.md#s12c-3-harness).
+No training benchmark has been run. The open harness is [S1.2c-3b](ROADMAP.md#s12c-3b-modal-wrapper).
 
 `run-ppo` does not take a model id or a dataset. That wiring is [S0.11e-c2](ROADMAP.md#s011e-c2-wire-the-loaders-into-ppo).
 
