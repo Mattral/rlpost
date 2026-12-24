@@ -26,7 +26,7 @@ from torch.nn import Module
 from torch.optim import AdamW
 
 import rlpost.repro as repro
-from rlpost.config import TrainingConfig
+from rlpost.config import TrainingConfig, reject_gradient_accumulation
 from rlpost.device import module_device, tensors_to_device
 from rlpost.ops import clip_gradients
 from rlpost.provenance import run_provenance
@@ -252,8 +252,9 @@ def run_reward_training(
     ``dataset.batch_size`` row indexes with ``repro.sample_batch_indices``,
     collates them, scores chosen and rejected, and steps
     ``bradley_terry_loss``. ``optimization.max_grad_norm`` is the clip
-    threshold. When ``checkpoint_path`` is set, the checkpoint is written
-    once, at the end. ``trainer_state`` is empty.
+    threshold. ``gradient_accumulation_steps`` above 1 raises.
+    ``train-reward`` does not accumulate. When ``checkpoint_path`` is set,
+    the checkpoint is written once, at the end. ``trainer_state`` is empty.
 
     Args:
         model: Scorer. ``forward(input_ids, attention_mask)`` returns
@@ -276,6 +277,7 @@ def run_reward_training(
     """
     if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
         raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
+    reject_gradient_accumulation(config, "train-reward")
     if len(rows) == 0:
         raise ValueError("rows is empty")
     repro.seed_everything(config.seed)

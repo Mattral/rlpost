@@ -522,7 +522,7 @@ class DPOTrainer:
             collated["rejected_completion_mask"],
         )
 
-    def train_token_step(
+    def _pair_loss(
         self,
         chosen_input_ids: torch.Tensor,
         chosen_attention_mask: torch.Tensor,
@@ -530,39 +530,12 @@ class DPOTrainer:
         rejected_input_ids: torch.Tensor,
         rejected_attention_mask: torch.Tensor,
         rejected_completion_mask: torch.Tensor,
-    ) -> DPOMetrics:
-        """One DPO update on token batches.
+    ) -> tuple[torch.Tensor, DPOMetrics]:
+        """Sigmoid DPO loss on one row slice. Does not step.
 
-        Each tensor is ``[B, T]``. The completion masks are 1 on completion
-        tokens. ``compute_log_probs`` sums ``completion_mask[:, 1:]``, because
-        the score at ``t`` belongs to token ``t + 1``.
-
-        Args:
-            chosen_input_ids: Chosen token ids, ``[B, T]``.
-            chosen_attention_mask: ``[B, T]``. Forwarded to the model.
-            chosen_completion_mask: ``[B, T]``. 1 on chosen completion tokens.
-            rejected_input_ids: Rejected token ids, ``[B, T]``.
-            rejected_attention_mask: ``[B, T]``.
-            rejected_completion_mask: ``[B, T]``. 1 on rejected completion tokens.
-
-        Returns:
-            DPOMetrics for this step.
+        The tensors are already on the policy device. Each is ``[B, T]``.
+        The returned loss still has its graph. The metrics are detached.
         """
-        self.policy_model.train()
-        self.reference_model.eval()
-        policy_device = module_device(self.policy_model)
-        reference_device = module_device(self.reference_model)
-        if reference_device != policy_device:
-            raise RuntimeError(
-                f"reference parameters are on {reference_device} and the policy is on {policy_device}"
-            )
-        chosen_input_ids = tensor_to_device(chosen_input_ids, policy_device)
-        chosen_attention_mask = tensor_to_device(chosen_attention_mask, policy_device)
-        chosen_completion_mask = tensor_to_device(chosen_completion_mask, policy_device)
-        rejected_input_ids = tensor_to_device(rejected_input_ids, policy_device)
-        rejected_attention_mask = tensor_to_device(rejected_attention_mask, policy_device)
-        rejected_completion_mask = tensor_to_device(rejected_completion_mask, policy_device)
-
         policy_chosen_log_probs = self.compute_log_probs(
             self.policy_model,
             chosen_input_ids,
@@ -596,14 +569,134 @@ class DPOTrainer:
             ref_chosen_log_probs,
             ref_rejected_log_probs,
         )
+        return loss, metrics
 
+    def accumulate_micro_batch_gradients(
+        self,
+        chosen_input_ids: torch.Tensor,
+        chosen_attention_mask: torch.Tensor,
+        chosen_completion_mask: torch.Tensor,
+        rejected_input_ids: torch.Tensor,
+        rejected_attention_mask: torch.Tensor,
+        rejected_completion_mask: torch.Tensor,
+        micro_sizes: Sequence[int],
+        *,
+        clip_each_micro_batch: bool = False,
+    ) -> DPOMetrics:
+        """Backward one scaled micro-loss per row slice. Does not step.
+
+        ``micro_sizes`` are contiguous row counts in the order the tensors
+        already have, and they sum to the batch. Each slice's loss is the
+        pair mean on that slice. It is multiplied by
+        ``micro_count / batch_count`` before ``backward``, so the sum of
+        the micro-gradients is the gradient of the mean over the whole
+        batch. The returned metrics use that same weight. One slice that
+        is the whole batch calls ``backward`` on the unscaled loss.
+
+        ``clip_each_micro_batch`` clips after every slice. ``train_token_step``
+        leaves it false and clips once after this method returns.
+        """
+        self.policy_model.train()
+        self.reference_model.eval()
+        policy_device = module_device(self.policy_model)
+        reference_device = module_device(self.reference_model)
+        if reference_device != policy_device:
+            raise RuntimeError(
+                f"reference parameters are on {reference_device} and the policy is on {policy_device}"
+            )
+        chosen_input_ids = tensor_to_device(chosen_input_ids, policy_device)
+        chosen_attention_mask = tensor_to_device(chosen_attention_mask, policy_device)
+        chosen_completion_mask = tensor_to_device(chosen_completion_mask, policy_device)
+        rejected_input_ids = tensor_to_device(rejected_input_ids, policy_device)
+        rejected_attention_mask = tensor_to_device(rejected_attention_mask, policy_device)
+        rejected_completion_mask = tensor_to_device(rejected_completion_mask, policy_device)
+        batch_count = int(chosen_input_ids.shape[0])
+        bounds = micro_batch_bounds(batch_count, micro_sizes)
+        rows = (
+            chosen_input_ids,
+            chosen_attention_mask,
+            chosen_completion_mask,
+            rejected_input_ids,
+            rejected_attention_mask,
+            rejected_completion_mask,
+        )
         self.optimizer.zero_grad()
-        loss.backward()
+        loss_total = 0.0
+        policy_diff_total = 0.0
+        margin_total = 0.0
+        accuracy_total = 0.0
+        clip = self.config.optimization.max_grad_norm
+        for start, end in bounds:
+            micro_count = end - start
+            loss, metrics = self._pair_loss(*(tensor[start:end] for tensor in rows))
+            scale = micro_count / batch_count
+            if micro_count == batch_count:
+                loss.backward()
+            else:
+                (loss * scale).backward()
+            if clip_each_micro_batch:
+                clip_gradients(self.policy_model.parameters(), clip)
+            loss_total += metrics.dpo_loss * scale
+            policy_diff_total += metrics.policy_diff_mean * scale
+            margin_total += metrics.margin_mean * scale
+            accuracy_total += metrics.accuracy * scale
+        return DPOMetrics(
+            dpo_loss=loss_total,
+            policy_diff_mean=policy_diff_total,
+            margin_mean=margin_total,
+            accuracy=accuracy_total,
+        )
+
+    def train_token_step(
+        self,
+        chosen_input_ids: torch.Tensor,
+        chosen_attention_mask: torch.Tensor,
+        chosen_completion_mask: torch.Tensor,
+        rejected_input_ids: torch.Tensor,
+        rejected_attention_mask: torch.Tensor,
+        rejected_completion_mask: torch.Tensor,
+    ) -> DPOMetrics:
+        """One DPO optimizer step on token batches.
+
+        Each tensor is ``[B, T]``. The completion masks are 1 on completion
+        tokens. ``compute_log_probs`` sums ``completion_mask[:, 1:]``, because
+        the score at ``t`` belongs to token ``t + 1``.
+
+        ``B`` is split into ``optimization.gradient_accumulation_steps``
+        contiguous row slices of equal length. The slices stay in the
+        tensor's row order. Each micro-loss is scaled by
+        ``micro_count / B`` and the gradients add. The clip runs once, after
+        that sum, then AdamW steps once. ``step_count`` counts that
+        optimizer step. A micro-batch size that does not divide ``B`` raises.
+
+        Args:
+            chosen_input_ids: Chosen token ids, ``[B, T]``.
+            chosen_attention_mask: ``[B, T]``. Forwarded to the model.
+            chosen_completion_mask: ``[B, T]``. 1 on chosen completion tokens.
+            rejected_input_ids: Rejected token ids, ``[B, T]``.
+            rejected_attention_mask: ``[B, T]``.
+            rejected_completion_mask: ``[B, T]``. 1 on rejected completion tokens.
+
+        Returns:
+            DPOMetrics for the whole optimizer batch. The loss is the
+            pair-weighted mean of the micro-batch means.
+        """
+        batch_size = int(chosen_input_ids.shape[0])
+        micro_sizes = equal_micro_batch_sizes(
+            batch_size, self.config.optimization.gradient_accumulation_steps
+        )
+        metrics = self.accumulate_micro_batch_gradients(
+            chosen_input_ids,
+            chosen_attention_mask,
+            chosen_completion_mask,
+            rejected_input_ids,
+            rejected_attention_mask,
+            rejected_completion_mask,
+            micro_sizes,
+        )
         clip_gradients(self.policy_model.parameters(), self.config.optimization.max_grad_norm)
         self.optimizer.step()
-
         self.step_count += 1
-
         return metrics
 
     def save_model(self, output_dir: str) -> None:
@@ -658,6 +751,62 @@ class DPORunOutput:
     checkpoint_path: str | None
 
 
+def equal_micro_batch_sizes(batch_size: int, gradient_accumulation_steps: int) -> list[int]:
+    """Equal row counts that cover one optimizer batch.
+
+    ``run-dpo`` calls this. A count that does not divide ``batch_size``
+    raises. Ragged micro-batches are not a training run.
+    """
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
+    steps = gradient_accumulation_steps
+    if isinstance(steps, bool) or not isinstance(steps, int) or steps < 1:
+        raise ValueError(f"gradient_accumulation_steps must be an int >= 1, got {steps!r}")
+    if batch_size % steps != 0:
+        raise ValueError(
+            f"batch size {batch_size} must be divisible by gradient_accumulation_steps "
+            f"{steps}. The micro-batch size would not divide the optimizer batch."
+        )
+    micro = batch_size // steps
+    return [micro] * steps
+
+
+def micro_batch_bounds(batch_size: int, micro_sizes: Sequence[int]) -> list[tuple[int, int]]:
+    """Half-open row slices. ``micro_sizes`` keep batch order and sum to ``batch_size``."""
+    if isinstance(micro_sizes, (str, bytes)) or not isinstance(micro_sizes, Sequence):
+        raise TypeError(f"micro_sizes must be a sequence of ints, got {type(micro_sizes).__name__}")
+    sizes = list(micro_sizes)
+    if any(isinstance(size, bool) or not isinstance(size, int) or size < 1 for size in sizes):
+        raise ValueError(f"micro_sizes must be ints >= 1, got {sizes!r}")
+    if sum(sizes) != batch_size:
+        raise ValueError(
+            f"micro-batch sizes {sizes} sum to {sum(sizes)}, not the batch size {batch_size}"
+        )
+    bounds: list[tuple[int, int]] = []
+    start = 0
+    for size in sizes:
+        bounds.append((start, start + size))
+        start += size
+    return bounds
+
+
+def accumulation_record(config: TrainingConfig) -> dict[str, int]:
+    """``run.json`` fields for one DPO optimizer batch.
+
+    ``micro_batch_size`` is ``batch_size // gradient_accumulation_steps``.
+    ``effective_batch_size`` is that micro-batch times the accumulation
+    count, which is the optimizer batch on one process. A micro-batch
+    size that does not divide the batch raises.
+    """
+    steps = config.optimization.gradient_accumulation_steps
+    micro = equal_micro_batch_sizes(config.dataset.batch_size, steps)[0]
+    return {
+        "micro_batch_size": micro,
+        "gradient_accumulation_steps": steps,
+        "effective_batch_size": micro * steps,
+    }
+
+
 def tiny_dpo_config(
     *,
     output_dir: str,
@@ -704,10 +853,15 @@ def run_dpo_training(
     resumed call does not take that copy. ``load_checkpoint`` replaces
     the RNG, the policy, the reference, the optimizer, and
     ``step_count``. The saved reference is the frozen copy from the
-    start of the run. Each step draws ``dataset.batch_size`` row indexes
-    with ``repro.sample_batch_indices``, collates those rows, and calls
-    ``train_token_step``. When ``checkpoint_path`` is set, the checkpoint
-    is written once, at the end of this call.
+    start of the run. Each optimizer step draws ``dataset.batch_size``
+    row indexes once with ``repro.sample_batch_indices``, collates those
+    rows, and calls ``train_token_step``. That call splits the collated
+    batch into ``gradient_accumulation_steps`` equal micro-batches.
+    The index draw is not repeated per micro-batch. ``step_count``, the
+    checkpoint, and resume count optimizer steps. A micro-batch size
+    that does not divide the batch raises before the first step. When
+    ``checkpoint_path`` is set, the checkpoint is written once, at the
+    end of this call.
 
     Args:
         trainer: DPO trainer. The policy is trained. The reference stored
@@ -728,6 +882,7 @@ def run_dpo_training(
         raise ValueError(f"n_steps must be an int >= 1, got {n_steps!r}")
     if len(pairs) == 0:
         raise ValueError("pairs is empty")
+    accumulation_record(trainer.config)
     repro.seed_everything(trainer.config.seed)
     if resume_from is None:
         trainer.reference_model = repro.frozen_reference_copy(trainer.policy_model)
@@ -814,6 +969,7 @@ def _finish_dpo_run(
                 "metrics": output.metrics,
                 "seed": output.seed,
                 "step": output.step,
+                **accumulation_record(config),
                 **record,
             },
             indent=2,

@@ -118,14 +118,18 @@ class ModelConfig(BaseConfig):
 
 
 class OptimizationConfig(BaseConfig):
-    """Learning rate, weight decay, and the gradient clip.
+    """Learning rate, weight decay, the gradient clip, and DPO accumulation.
 
     The trainers build AdamW. The learning rate is constant.
+    ``gradient_accumulation_steps`` is read by ``run-dpo``. ``train-sft``,
+    ``train-reward``, and ``run-ppo`` raise when it is greater than 1.
 
     Attributes:
         learning_rate: Peak learning rate for policy training.
         weight_decay: L2 regularization coefficient. 0 is legal.
         max_grad_norm: L2 gradient clip. 0 skips clipping. Must be >= 0.
+        gradient_accumulation_steps: Micro-batches per DPO optimizer step.
+            An int >= 1. The default is 1.
     """
 
     learning_rate: float = Field(
@@ -147,6 +151,23 @@ class OptimizationConfig(BaseConfig):
             "Must be >= 0."
         ),
     )
+    gradient_accumulation_steps: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "Micro-batches per DPO optimizer step. run-dpo splits one "
+            "optimizer batch into this many row slices. train-sft, "
+            "train-reward, and run-ppo raise when the value is greater than 1."
+        ),
+    )
+
+    @field_validator("gradient_accumulation_steps", mode="before")
+    @classmethod
+    def _accumulation_steps_are_an_int(cls, value: object) -> object:
+        """Reject a bool. ``True`` is an ``int`` subclass and is not a step count."""
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError(f"gradient_accumulation_steps must be an int >= 1, got {value!r}")
+        return value
 
 
 # Raised by AlignmentConfig and again by PPOTrainer.compute_kl_divergence.
@@ -401,7 +422,7 @@ class TrainingConfig(BaseConfig):
         seed: Random seed for reproducibility.
         checkpoint_path: File path of the training checkpoint. None writes none.
         model: Model ids.
-        optimization: Learning rate, weight decay, and the gradient clip.
+        optimization: Learning rate, weight decay, the gradient clip, and DPO accumulation.
         alignment: RLHF/DPO hyperparameters.
         dataset: Dataset and batch settings.
     """
@@ -603,4 +624,21 @@ class TrainingConfig(BaseConfig):
                 max_seq_length=512,
                 preprocessing_num_workers=4,
             ),
+        )
+
+
+def reject_gradient_accumulation(config: TrainingConfig, command: str) -> None:
+    """Raise when a non-DPO command is asked to accumulate gradients.
+
+    ``run-dpo`` splits one optimizer batch into
+    ``optimization.gradient_accumulation_steps`` micro-batches. ``train-sft``,
+    ``train-reward``, and ``run-ppo`` read the same field and reject a value
+    above 1. A value of 1 is the single batch those commands already step.
+    Leaving the field unread would accept it and ignore it.
+    """
+    steps = config.optimization.gradient_accumulation_steps
+    if steps > 1:
+        raise ValueError(
+            f"{command} does not accumulate gradients. "
+            f"gradient_accumulation_steps is {steps}. Set it to 1, or use run-dpo."
         )
