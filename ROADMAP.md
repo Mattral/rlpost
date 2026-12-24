@@ -2636,10 +2636,35 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-24. Not started. The runner it wraps is S1.2c-3a.
   - 2026-12-24. S1.2c-3a2 adds `data_order` on the spec this wrapper will run. This item is not started.
 
-### [ ] S1.3 Evaluation module
+### [-] S1.3 Evaluation module
+- Split on 2026-12-24 into S1.3a, S1.3b, and S1.3c. Each is its own PR. The work list is those three items. The notes stay here.
 - Held-out reward scoring, a length-controlled win-rate judge, and KL and length statistics.
 - CPU-tested on a tiny model.
+- The scorer wrapper in this split is numbered S1.3b. The pilot keeps the heading `S1.3b Pilot` and is not one of these three.
 - Notes:
+  - 2026-12-24. Split. S1.3a is the statistics. S1.3b is the scorer wrapper. S1.3c is the eval runner. The pilot is not renamed.
+
+### [~] S1.3a evaluation statistics
+- Depends on: none. Branch `feat/S1.3a-eval-stats`. CPU. No models.
+- `src/rlpost/eval_stats.py` is pure functions. No model, no tokenizer, no dataset.
+- `win_rate` is 1 when the policy score is higher, 0 when it is lower, and 0.5 on a tie. An identical completion string is a tie even when the scores differ. The result also has the identical-output rate and the tie rate.
+- `length_controlled_win_rate` fits that win by least squares on the token-length difference, policy minus baseline, divided by its sample standard deviation. The difference is not mean-centered, so the intercept is the fit at equal length. The result has the intercept, the slope, and the fraction of prompts whose absolute difference is below a quarter of that standard deviation. A constant length difference raises.
+- `paired_bootstrap_ci` resamples prompt indexes with one local NumPy generator. The same indexes apply to every seed. The default is 10000 resamples. It returns each seed's value and percentile interval, the pooled mean, and the across-seed standard deviation. It does not resample the seeds.
+- `tost_equivalence` is the two one-sided t tests on a vector of differences.
+- Notes:
+  - 2026-12-24. In progress.
+
+### [ ] S1.3b scorer wrapper
+- Depends on: the reward model already in the repo. Not this branch. Not the pilot. The pilot keeps the heading `S1.3b Pilot`.
+- Load a reward model by a pinned SHA. No remote code. Score `(prompt, completion)` pairs.
+- Notes:
+  - 2026-12-24. Not started.
+
+### [ ] S1.3c eval runner
+- Depends on: S1.3a, S1.3b (the scorer wrapper, not the pilot), and S1.2b. Not this branch.
+- `generate_completions` for the policy and the baseline. Score with both scorers. Write `eval.json`.
+- Notes:
+  - 2026-12-24. Not started.
 
 ### [ ] S1.3b Pilot: our DPO, dev split
 - Our DPO only. Three seeds. 32 optimizer steps. No TRL run.
@@ -2653,6 +2678,7 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
   - 2026-12-23. The CPU `tiny_lm` result shows algorithm equivalence only. The ours-vs-TRL scalar-loss gap must also be measured on Qwen2.5-0.5B on the L4, same batches, fp32, 32 steps. The 1e-4 tolerance comes from that measurement. It stays `PROPOSED, owner approves`. The pilot has not been run.
   - 2026-12-23. S1.2b greedy generation is measured on CPU in fp32 only. bf16 generation on the L4 is not measured. The pilot records it. The pilot has not been run.
   - 2026-12-23. The pilot compares cached and uncached greedy tokens in bf16 and reports the mismatch rate. Before the pilot, open `generation_config.json` on the pinned Qwen revision `7ae557604adf67be50417f59c2c2f167def9a775` and record its values. The pre-registration must define how truncated rows are scored. `docs/PREREGISTRATION.md` is not edited here. It stays a draft. The pilot has not been run.
+  - 2026-12-24. The evaluation module's scorer wrapper is also numbered S1.3b. This heading stays the pilot. The preregistration's pilot S1.3b means this item.
 
 ### [ ] S1.4 Run: DPO ours vs TRL DPO, 3 seeds
 - Owner GPU run. The agent prepares the exact commands, then marks this `[!]`.
@@ -2666,6 +2692,11 @@ Write `docs/PREREGISTRATION.md` **before** any GPU run. It fixes:
     table. It proposes no margin and no prompt count. S1.3b comes first.
     The margin and the prompt count are chosen when the post-pilot re-run
     is frozen. Thresholds stay `PROPOSED, owner approves`.
+  - 2026-12-24. The script still draws a seed-level shift and builds the
+    interval from the three seed means. S1.3a does not. It resamples
+    prompts inside each seed and reports the across-seed standard
+    deviation separately. Revisit the script's seed-outer treatment
+    before the freeze. The script is not changed here.
 
 ### [ ] S1.5 Run: PPO ours vs TRL PPO, 3 seeds
 - Owner GPU run.
