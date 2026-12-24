@@ -2,8 +2,11 @@
 
 The spec is the only input. ``trainer`` is ``ours`` or ``trl``. Both
 sides load the same pinned model, keep a frozen copy as the reference,
-turn dropout off, and walk the train slice in order. The learning rate
-is constant.
+turn dropout off, and walk one shared row order. ``data_order`` is
+``sequential`` by default, which is the walk a spec that omits the
+field already had. ``seeded_permutation`` shuffles that order with a
+local RNG. The learning rate is constant. The carve seed stays 42.
+``seed`` does not reshuffle it.
 
 TRL 1.17.1 tokenizes in ``DPOTrainer._prepare_dataset``. On a
 conversational row it calls ``apply_chat_template`` with
@@ -29,9 +32,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
 import re
 import tempfile
 import time
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -46,7 +52,6 @@ from trl.trainer.dpo_config import DPOConfig
 from trl.trainer.dpo_trainer import DPOTrainer as TrlDPOTrainer
 
 import rlpost.repro as repro
-from rlpost.batching import chat_pairs
 from rlpost.config import (
     AlignmentConfig,
     BaseConfig,
@@ -57,13 +62,31 @@ from rlpost.config import (
 )
 from rlpost.dataset import PreferenceRow, dataset_run_record, load_preferences
 from rlpost.device import resolve_device
-from rlpost.dpo_engine import DPOTrainer, equal_micro_batch_sizes
+from rlpost.dpo_engine import (
+    DPOTrainer,
+    completion_token_mask,
+    equal_micro_batch_sizes,
+    prompt_prefix_length,
+)
 from rlpost.generate import _decoding_settings
 from rlpost.hf_load import chat_completion_ids, chat_prompt_ids, load_policy
 from rlpost.provenance import run_provenance
 
 # Same rule as hf_load._COMMIT and dataset._COMMIT.
 _COMMIT = re.compile(r"^[0-9a-f]{40}$")
+
+# The preregistered carve. ``spec.seed`` does not reshuffle ``load_preferences``.
+CARVE_SEED = 42
+
+# File name under ``checkpoint_dir``. The permutation is not in this file.
+TRAINING_CHECKPOINT_NAME = "training.pt"
+
+# Stored on both ``run.json`` payloads. Tokenization stays outside the clock.
+TIMED_REGION = (
+    "Collation of already-tokenized rows and the optimizer loop. "
+    "Model load, dataset preparation, tokenization, and seeding stay outside. "
+    "The TRL clock is Trainer.train, which also builds the DataLoader and writes the log."
+)
 
 _INT_MIN = {
     "slice_size": 1,
@@ -129,6 +152,10 @@ class DPOCompareSpec(BaseConfig):
     ``truncation_mode`` is ``keep_start``. TRL 1.17.1 defaults to that
     and deprecates ``keep_end``. ``max_prompt_length`` is this runner's
     cap. ``DPOConfig`` has no such field.
+
+    ``data_order`` defaults to ``sequential``. ``seeded_permutation``
+    is a shuffle of the train slice. ``row_order`` builds it from
+    ``seed`` and the number of rows.
     """
 
     trainer: Literal["ours", "trl"]
@@ -140,6 +167,7 @@ class DPOCompareSpec(BaseConfig):
     held_out_size: int
     dev_size: int
     seed: int
+    data_order: Literal["sequential", "seeded_permutation"] = "sequential"
     max_length: int
     max_prompt_length: int
     truncation_mode: Literal["keep_start"]
@@ -255,10 +283,12 @@ def spec_hash(spec: DPOCompareSpec) -> str:
 
 
 def training_config_from_spec(spec: DPOCompareSpec) -> TrainingConfig:
-    """The ``TrainingConfig`` the loader and our trainer read.
+    """The ``TrainingConfig`` our trainer and the checkpoint hash read.
 
-    ``dataset.batch_size`` is the optimizer batch. ``max_seq_length`` is
-    the spec's ``max_length``. Hub loads use no extra workers.
+    ``seed`` is the run seed. The loader does not use this object: the
+    carve is ``loader_config``. ``dataset.batch_size`` is the optimizer
+    batch. ``max_seq_length`` is the spec's ``max_length``. Hub loads
+    use no extra workers.
     """
     batch = optimizer_batch_size(spec.micro_batch_size, spec.gradient_accumulation_steps)
     return TrainingConfig(
@@ -289,6 +319,16 @@ def training_config_from_spec(spec: DPOCompareSpec) -> TrainingConfig:
             preprocessing_num_workers=0,
         ),
     )
+
+
+def loader_config(spec: DPOCompareSpec) -> TrainingConfig:
+    """What ``load_preferences`` reads. The carve seed is ``CARVE_SEED``.
+
+    ``training_config_from_spec`` keeps ``spec.seed`` so two run seeds
+    do not share a checkpoint hash. Replacing the seed here is the only
+    difference. Init is the loaded checkpoint. Dropout is already off.
+    """
+    return training_config_from_spec(spec).model_copy(update={"seed": CARVE_SEED})
 
 
 def optimizer_kwargs(spec: DPOCompareSpec) -> dict[str, object]:
@@ -351,15 +391,43 @@ def trl_config_from_spec(spec: DPOCompareSpec) -> DPOConfig:
     )
 
 
-def sequential_row_indexes(n_rows: int, batch_size: int, step: int) -> list[int]:
-    """One optimizer step of row indexes, in order, wrapping by epoch.
+def row_order(
+    n_rows: int,
+    seed: int,
+    data_order: Literal["sequential", "seeded_permutation"] = "sequential",
+) -> list[int]:
+    """Permutation of ``range(n_rows)``. A pure function of its arguments.
 
-    ``n_rows`` must be a multiple of ``batch_size``, so a step never
-    mixes the end of the slice with the start. Step 0 is rows
-    ``0 .. batch_size``. The next epoch starts at 0 again.
+    ``sequential`` is ``list(range(n_rows))``. It checks ``seed`` and
+    does not use it. ``seeded_permutation`` shuffles a copy with
+    ``random.Random(seed)``. That generator is local. This function
+    does not call ``random.seed``, ``torch.manual_seed``, or
+    ``numpy.random.seed``. Resume rebuilds this list. It is not stored.
     """
     if isinstance(n_rows, bool) or not isinstance(n_rows, int) or n_rows < 1:
         raise ValueError(f"n_rows must be an int >= 1, got {n_rows!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError(f"seed must be an int >= 0, got {seed!r}")
+    if data_order not in ("sequential", "seeded_permutation"):
+        raise ValueError(f"data_order must be sequential or seeded_permutation, got {data_order!r}")
+    order = list(range(n_rows))
+    if data_order == "sequential":
+        return order
+    random.Random(seed).shuffle(order)
+    return order
+
+
+def step_row_indexes(order: Sequence[int], batch_size: int, step: int) -> list[int]:
+    """One optimizer step along ``order``, wrapping by epoch.
+
+    ``len(order)`` must be a multiple of ``batch_size``, so a step never
+    mixes the end of the slice with the start. The same list is reused
+    every epoch. ``step`` is the number of optimizer steps already
+    completed, plus the offset inside this call.
+    """
+    if isinstance(order, (str, bytes)) or not isinstance(order, Sequence):
+        raise TypeError(f"order must be a sequence of indexes, got {type(order).__name__}")
+    n_rows = len(order)
     if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError(f"batch_size must be an int >= 1, got {batch_size!r}")
     if n_rows % batch_size != 0:
@@ -369,7 +437,20 @@ def sequential_row_indexes(n_rows: int, batch_size: int, step: int) -> list[int]
     if isinstance(step, bool) or not isinstance(step, int) or step < 0:
         raise ValueError(f"step must be an int >= 0, got {step!r}")
     start = (step * batch_size) % n_rows
-    return list(range(start, start + batch_size))
+    return list(order[start : start + batch_size])
+
+
+def sequential_row_indexes(n_rows: int, batch_size: int, step: int) -> list[int]:
+    """One optimizer step of row indexes, in order, wrapping by epoch.
+
+    ``n_rows`` must be a multiple of ``batch_size``, so a step never
+    mixes the end of the slice with the start. Step 0 is rows
+    ``0 .. batch_size``. The next epoch starts at 0 again. The seed
+    is not an argument. This is ``row_order`` with ``sequential``.
+    """
+    if isinstance(n_rows, bool) or not isinstance(n_rows, int) or n_rows < 1:
+        raise ValueError(f"n_rows must be an int >= 1, got {n_rows!r}")
+    return step_row_indexes(row_order(n_rows, 0, "sequential"), batch_size, step)
 
 
 def _as_ids(value: object) -> list[int]:
@@ -554,7 +635,11 @@ def require_no_truncation(
 
 
 class _OrderedDPO(TrlDPOTrainer):
-    """Walk the rows in order. ``train_sampling_strategy`` stays ``random``."""
+    """Walk the dataset in stored order. ``train_sampling_strategy`` stays ``random``.
+
+    The caller stores the shared row order on the dataset before this
+    trainer tokenizes it. The sampler does not shuffle.
+    """
 
     def _get_train_sampler(self, train_dataset=None):
         dataset = self.train_dataset if train_dataset is None else train_dataset
@@ -568,13 +653,100 @@ def _place(spec: DPOCompareSpec) -> torch.device:
     return torch.device("cpu")
 
 
+@dataclass(frozen=True)
+class PreparedRow:
+    """Token ids for one preference row, before padding.
+
+    The ids are sliced the way ``collate_chat_completions`` slices.
+    ``require_no_truncation`` rejects a row that needs that slice, so
+    a training row keeps every token. Padding is ``pad_prepared_rows``.
+    """
+
+    chosen_ids: tuple[int, ...]
+    rejected_ids: tuple[int, ...]
+    chosen_prompt_length: int
+    rejected_prompt_length: int
+
+
+def prepare_row(tokenizer: object, row: PreferenceRow, *, max_length: int) -> PreparedRow:
+    """Token ids for one row. This is the work that stays outside the clock."""
+    if isinstance(max_length, bool) or not isinstance(max_length, int) or max_length < 1:
+        raise ValueError(f"max_length must be an int >= 1, got {max_length!r}")
+    prompt = row.prompt_dicts()
+    prompt_ids = chat_prompt_ids(tokenizer, prompt)[:max_length]
+    chosen = chat_completion_ids(tokenizer, prompt, row.chosen)[:max_length]
+    rejected = chat_completion_ids(tokenizer, prompt, row.rejected)[:max_length]
+    return PreparedRow(
+        chosen_ids=tuple(chosen),
+        rejected_ids=tuple(rejected),
+        chosen_prompt_length=prompt_prefix_length(prompt_ids, chosen),
+        rejected_prompt_length=prompt_prefix_length(prompt_ids, rejected),
+    )
+
+
+def _pad_ids(
+    ids: list[list[int]], prompt_lengths: list[int], pad_token_id: int
+) -> dict[str, torch.Tensor]:
+    width = max(len(row) for row in ids)
+    batch = len(ids)
+    input_ids = torch.full((batch, width), pad_token_id, dtype=torch.long)
+    attention = torch.zeros(batch, width, dtype=torch.long)
+    for index, row in enumerate(ids):
+        length = len(row)
+        if length == 0:
+            raise ValueError("a row has no tokens")
+        input_ids[index, :length] = torch.tensor(row, dtype=torch.long)
+        attention[index, :length] = 1
+    lengths = torch.tensor(prompt_lengths, dtype=torch.long)
+    return {
+        "input_ids": input_ids,
+        "attention_mask": attention,
+        "completion_mask": completion_token_mask(attention, lengths),
+        "prompt_lengths": lengths,
+    }
+
+
+def pad_prepared_rows(rows: Sequence[PreparedRow], pad_token_id: int) -> dict[str, torch.Tensor]:
+    """Right-pad prepared rows. No tokenization and no slice.
+
+    The keys match ``chat_pairs``. Chosen and rejected are padded
+    separately, so a short side does not stretch the other.
+    """
+    if isinstance(pad_token_id, bool) or not isinstance(pad_token_id, int):
+        raise TypeError(f"pad_token_id must be an int, got {pad_token_id!r}")
+    if len(rows) == 0:
+        raise ValueError("rows is empty")
+    chosen = _pad_ids(
+        [list(row.chosen_ids) for row in rows],
+        [row.chosen_prompt_length for row in rows],
+        pad_token_id,
+    )
+    rejected = _pad_ids(
+        [list(row.rejected_ids) for row in rows],
+        [row.rejected_prompt_length for row in rows],
+        pad_token_id,
+    )
+    return {
+        "chosen_ids": chosen["input_ids"],
+        "chosen_attention_mask": chosen["attention_mask"],
+        "chosen_completion_mask": chosen["completion_mask"],
+        "chosen_prompt_lengths": chosen["prompt_lengths"],
+        "rejected_ids": rejected["input_ids"],
+        "rejected_attention_mask": rejected["attention_mask"],
+        "rejected_completion_mask": rejected["completion_mask"],
+        "rejected_prompt_lengths": rejected["prompt_lengths"],
+    }
+
+
 def measure_train(device: torch.device, train):
     """Time ``train`` and the CUDA peak it allocates.
 
-    Both runners pass the optimizer loop and nothing else. Model load,
-    dataset preparation, and tokenization stay outside this call. On
-    CPU the peak is null and no CUDA API is called. On CUDA the clock
-    waits for the device before and after ``train``.
+    ``train`` is collation of already-tokenized rows and the optimizer
+    loop. Model load, dataset preparation, tokenization, and seeding
+    stay outside this call. ``TIMED_REGION`` is the sentence both
+    ``run.json`` files store. On CPU the peak is null and no CUDA API
+    is called. On CUDA the clock waits for the device before and after
+    ``train``.
     """
     if device.type == "cuda":
         torch.cuda.synchronize(device)
@@ -588,18 +760,20 @@ def measure_train(device: torch.device, train):
     return result, elapsed, peak
 
 
-def _assert_collate_kept_every_token(
+def _assert_prepared_unsliced(
     tokenizer: object,
-    rows: list[PreferenceRow],
-    collated: dict[str, torch.Tensor],
+    rows: tuple[PreferenceRow, ...],
+    prepared: tuple[PreparedRow, ...],
 ) -> None:
-    """The collator slice is a no-op when ``require_no_truncation`` passed."""
-    chosen = sum(_sequence_lengths(tokenizer, row)[1] for row in rows)
-    rejected = sum(_sequence_lengths(tokenizer, row)[2] for row in rows)
-    if int(collated["chosen_attention_mask"].sum()) != chosen:
-        raise RuntimeError("the chosen collate truncated a row")
-    if int(collated["rejected_attention_mask"].sum()) != rejected:
-        raise RuntimeError("the rejected collate truncated a row")
+    """Tokenization stayed outside the clock and did not drop a token."""
+    for row, item in zip(rows, prepared, strict=True):
+        _prompt_len, chosen_len, rejected_len = _sequence_lengths(tokenizer, row)
+        if len(item.chosen_ids) != chosen_len or len(item.rejected_ids) != rejected_len:
+            raise RuntimeError(
+                "a prepared row was sliced. "
+                f"chosen {len(item.chosen_ids)} vs {chosen_len}, "
+                f"rejected {len(item.rejected_ids)} vs {rejected_len}."
+            )
 
 
 def _train_ours(
@@ -610,24 +784,34 @@ def _train_ours(
     rows: tuple[PreferenceRow, ...],
     pad_token_id: int,
     device: torch.device,
+    resume_from: str | Path | None = None,
 ) -> tuple[list[float], float, int | None]:
     config = training_config_from_spec(spec)
     trainer = DPOTrainer(config, policy, reference, tokenizer)
     trainer.optimizer = AdamW(policy.parameters(), **optimizer_kwargs(spec))
-    collate = chat_pairs(tokenizer, max_length=spec.max_length, pad_token_id=pad_token_id)
+    prepared = tuple(prepare_row(tokenizer, row, max_length=spec.max_length) for row in rows)
+    _assert_prepared_unsliced(tokenizer, rows, prepared)
+    order = row_order(len(rows), spec.seed, spec.data_order)
     batch = optimizer_batch_size(spec.micro_batch_size, spec.gradient_accumulation_steps)
-    prepared = []
-    for step in range(spec.steps):
-        indexes = sequential_row_indexes(len(rows), batch, step)
-        picked = [rows[index] for index in indexes]
-        collated = collate(picked)
-        _assert_collate_kept_every_token(tokenizer, picked, collated)
-        prepared.append(collated)
     repro.seed_everything(spec.seed)
+    if resume_from is not None:
+        loaded = repro.load_checkpoint(
+            resume_from,
+            models={"policy": policy, "reference": reference},
+            optimizer=trainer.optimizer,
+            config=config,
+        )
+        trainer.step_count = loaded.step
+    start = trainer.step_count
 
     def _steps() -> list[float]:
         step_losses: list[float] = []
-        for collated in prepared:
+        for offset in range(spec.steps):
+            indexes = step_row_indexes(order, batch, start + offset)
+            collated = pad_prepared_rows(
+                [prepared[index] for index in indexes],
+                pad_token_id,
+            )
             metrics = trainer.train_token_step(
                 collated["chosen_ids"],
                 collated["chosen_attention_mask"],
@@ -639,7 +823,16 @@ def _train_ours(
             step_losses.append(metrics.dpo_loss)
         return step_losses
 
-    return measure_train(device, _steps)
+    losses, elapsed, peak = measure_train(device, _steps)
+    repro.save_checkpoint(
+        Path(spec.checkpoint_dir) / TRAINING_CHECKPOINT_NAME,
+        models={"policy": policy, "reference": reference},
+        optimizer=trainer.optimizer,
+        step=trainer.step_count,
+        config=config,
+        trainer_state={},
+    )
+    return losses, elapsed, peak
 
 
 def _train_trl(
@@ -650,7 +843,9 @@ def _train_trl(
     rows: tuple[PreferenceRow, ...],
     device: torch.device,
 ) -> tuple[list[float], float, int | None, dict[str, object]]:
-    dataset = Dataset.from_list([trl_example(row) for row in rows])
+    order = row_order(len(rows), spec.seed, spec.data_order)
+    ordered = tuple(rows[index] for index in order)
+    dataset = Dataset.from_list([trl_example(row) for row in ordered])
     optimizer = AdamW(policy.parameters(), **optimizer_kwargs(spec))
     trainer = _OrderedDPO(
         model=policy,
@@ -660,7 +855,7 @@ def _train_trl(
         processing_class=tokenizer,
         optimizers=(optimizer, None),
     )
-    _assert_trl_kept_every_token(trainer.train_dataset, tokenizer, rows)
+    _assert_trl_kept_every_token(trainer.train_dataset, tokenizer, ordered)
     config_record = effective_dpo_config(trainer.args)
     repro.seed_everything(spec.seed)
 
@@ -765,6 +960,9 @@ def _run_record(
         "provenance": provenance,
         "dataset": dataset_record,
         "trainer": spec.trainer,
+        "seed": spec.seed,
+        "data_order": spec.data_order,
+        "timed_region": TIMED_REGION,
         "max_length": spec.max_length,
         "max_prompt_length": spec.max_prompt_length,
         "truncation_mode": spec.truncation_mode,
@@ -796,20 +994,32 @@ def run_dpo_compare(
     *,
     rows: Dataset | None = None,
     local_files_only: bool = False,
+    resume_from: str | Path | None = None,
 ) -> dict[str, object]:
     """Run one spec and write ``{output_dir}/run.json``.
 
     ``rows`` skips the Hub dataset download. The model id is loaded
     from disk when it is a directory, or when ``local_files_only`` is
     set. ``device=cuda`` places the modules on ``cuda:0`` and fails
-    when they are somewhere else. ``measure_train`` covers the
-    optimizer loop only. Peak CUDA memory is null on CPU. A row that
+    when they are somewhere else. ``measure_train`` covers collation
+    of already-tokenized rows and the optimizer loop. ``TIMED_REGION``
+    names that coverage. Peak CUDA memory is null on CPU. A row that
     would be truncated raises before that loop.
+
+    ``resume_from`` continues our trainer from a ``training.pt``
+    checkpoint. ``spec.steps`` is the number of new optimizer steps.
+    The row order is rebuilt from ``spec.seed`` and is not read from
+    the file. TRL resume is not implemented.
     """
     if not isinstance(spec, DPOCompareSpec):
         raise TypeError(f"spec must be DPOCompareSpec, got {type(spec).__name__}")
+    if resume_from is not None and spec.trainer != "ours":
+        raise RuntimeError(
+            "resume_from continues our trainer from a training checkpoint. "
+            "TRL resume is not implemented."
+        )
     device = _place(spec)
-    config = training_config_from_spec(spec)
+    config = loader_config(spec)
     local = local_files_only or Path(spec.model_id).is_dir()
     loaded = load_policy(config.model, local_files_only=local)
     policy = loaded.policy.to(device)
@@ -833,6 +1043,7 @@ def run_dpo_compare(
             preferences.train,
             loaded.pad_token_id,
             device,
+            resume_from,
         )
     else:
         losses, elapsed, peak, dpo_config = _train_trl(
