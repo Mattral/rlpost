@@ -1,0 +1,647 @@
+{
+  "item": "S1.2c-1",
+  "label": "sizing data, not a benchmark",
+  "scope": "Tiny LlamaForCausalLM, vocab 151936, hidden 32, 2 layers, eager attention, fp32, built in this script with no download. Quadro P2000 allocator bytes. The peaks include this tiny model's resident weights. They are not Qwen2.5-0.5B weights, the gradients of those weights, or AdamW moments for that model, and they are not a micro-batch size for that model.",
+  "git": {
+    "sha": "d7dbbcd617a80cf15894b68cc44a46b2bfb9b2f5",
+    "dirty": true,
+    "porcelain": "?? scripts/s1_2c1_memory.py\n"
+  },
+  "torch": "2.14.1+cu126",
+  "transformers": "5.22.0",
+  "gpu": "Quadro P2000",
+  "device_total_bytes": 5368446976,
+  "dtype": "fp32",
+  "vocab": 151936,
+  "hidden": 32,
+  "layers": 2,
+  "kill_baseline_bytes": 6398444032,
+  "kill_rule": "The logsumexp DPO full-step peak at B=4, T=512 must be at least 10% below kill_baseline_bytes. Otherwise the gather change is reverted. This baseline is the log_softmax measurement from the Part 1 session, not a number recomputed by a later run.",
+  "products_fp32_bytes": {
+    "B4_T256_V": 622329856,
+    "B4_T255_V": 619898880,
+    "B4_T512_V": 1244659712,
+    "B4_T511_V": 1242228736,
+    "B8_T512_V": 2489319424,
+    "B8_T511_V": 2484457472
+  },
+  "op_peaks_no_grad": [
+    {
+      "op": "log_softmax_slice",
+      "batch": 4,
+      "time": 256,
+      "base_bytes": 639893504,
+      "delta_peak_bytes": 1241513984,
+      "output_nbytes": 619898880,
+      "output_shape": [
+        4,
+        255,
+        151936
+      ]
+    },
+    {
+      "op": "log_softmax_slice",
+      "batch": 4,
+      "time": 512,
+      "base_bytes": 1262747648,
+      "delta_peak_bytes": 2484457472,
+      "output_nbytes": 1242228736,
+      "output_shape": [
+        4,
+        511,
+        151936
+      ]
+    }
+  ],
+  "runs": [
+    {
+      "algorithm": "dpo",
+      "batch": 4,
+      "time": 256,
+      "seed": 0,
+      "status": "ok",
+      "weights_resident_bytes": 77962240,
+      "full_step_peak_bytes": 3220005376,
+      "product_B_T_V_bytes": 622329856,
+      "product_B_Tm1_V_bytes": 619898880,
+      "marks": [
+        {
+          "name": "weights_resident",
+          "allocated": 77962240,
+          "max_allocated": 77962240,
+          "reserved": 85983232,
+          "policy_param_bytes": 38978176,
+          "reference_param_bytes": 38978176
+        },
+        {
+          "name": "after_forward_policy_1",
+          "allocated": 722914304,
+          "max_allocated": 722914304,
+          "reserved": 757071872,
+          "output_shape": [
+            4,
+            256,
+            151936
+          ],
+          "output_nbytes": 622329856
+        },
+        {
+          "name": "before_gather_1",
+          "allocated": 722914304,
+          "max_allocated": 722914304,
+          "reserved": 757071872,
+          "logits_shape": [
+            4,
+            256,
+            151936
+          ],
+          "logits_nbytes": 622329856
+        },
+        {
+          "name": "after_gather_1",
+          "allocated": 1343675392,
+          "max_allocated": 1964428288,
+          "reserved": 1998585856
+        },
+        {
+          "name": "after_forward_policy_2",
+          "allocated": 1357209088,
+          "max_allocated": 1964428288,
+          "reserved": 2002780160,
+          "output_shape": [
+            4,
+            256,
+            151936
+          ],
+          "output_nbytes": 622329856
+        },
+        {
+          "name": "before_gather_2",
+          "allocated": 1357209088,
+          "max_allocated": 1964428288,
+          "reserved": 2002780160,
+          "logits_shape": [
+            4,
+            256,
+            151936
+          ],
+          "logits_nbytes": 622329856
+        },
+        {
+          "name": "after_gather_2",
+          "allocated": 1977970176,
+          "max_allocated": 2598723072,
+          "reserved": 2623537152
+        },
+        {
+          "name": "after_forward_reference_1",
+          "allocated": 1978490880,
+          "max_allocated": 2598723072,
+          "reserved": 2625634304,
+          "output_shape": [
+            4,
+            256,
+            151936
+          ],
+          "output_nbytes": 622329856
+        },
+        {
+          "name": "before_gather_3",
+          "allocated": 1978490880,
+          "max_allocated": 2598723072,
+          "reserved": 2625634304,
+          "logits_shape": [
+            4,
+            256,
+            151936
+          ],
+          "logits_nbytes": 622329856
+        },
+        {
+          "name": "after_gather_3",
+          "allocated": 1978494976,
+          "max_allocated": 3220004864,
+          "reserved": 3246391296
+        },
+        {
+          "name": "after_forward_reference_2",
+          "allocated": 1978491392,
+          "max_allocated": 3220004864,
+          "reserved": 3246391296,
+          "output_shape": [
+            4,
+            256,
+            151936
+          ],
+          "output_nbytes": 622329856
+        },
+        {
+          "name": "before_gather_4",
+          "allocated": 1978491392,
+          "max_allocated": 3220004864,
+          "reserved": 3246391296,
+          "logits_shape": [
+            4,
+            256,
+            151936
+          ],
+          "logits_nbytes": 622329856
+        },
+        {
+          "name": "after_gather_4",
+          "allocated": 1978495488,
+          "max_allocated": 3220005376,
+          "reserved": 3246391296
+        },
+        {
+          "name": "before_backward",
+          "allocated": 1355114496,
+          "max_allocated": 3220005376,
+          "reserved": 3246391296
+        },
+        {
+          "name": "after_backward",
+          "allocated": 134025216,
+          "max_allocated": 3220005376,
+          "reserved": 3246391296
+        },
+        {
+          "name": "after_step",
+          "allocated": 211941888,
+          "max_allocated": 3220005376,
+          "reserved": 3246391296
+        }
+      ]
+    },
+    {
+      "algorithm": "ppo",
+      "batch": 4,
+      "time": 256,
+      "seed": 0,
+      "temperature": 1.0,
+      "status": "ok",
+      "weights_resident_bytes": 114450432,
+      "full_step_peak_bytes": 6344745472,
+      "product_B_T_V_bytes": 622329856,
+      "product_B_Tm1_V_bytes": 619898880,
+      "reference_forward_to_gather_bytes": 622854144,
+      "entropy_live_delta_bytes": 1241515008,
+      "marks": [
+        {
+          "name": "weights_resident",
+          "allocated": 114450432,
+          "max_allocated": 114450432,
+          "reserved": 643825664,
+          "policy_param_bytes": 38978176,
+          "reference_param_bytes": 38978176,
+          "value_param_bytes": 19447940
+        },
+        {
+          "name": "after_forward_reference_1",
+          "allocated": 737874944,
+          "max_allocated": 738006016,
+          "reserved": 1268776960,
+          "output_shape": [
+            4,
+            256,
+            151936
+          ],
+          "output_nbytes": 622329856
+        },
+        {
+          "name": "before_gather_1",
+          "allocated": 1360729088,
+          "max_allocated": 1360729088,
+          "reserved": 1891631104,
+          "logits_shape": [
+            4,
+            256,
+            151936
+          ],
+          "logits_nbytes": 622329856
+        },
+        {
+          "name": "after_gather_1",
+          "allocated": 1360733184,
+          "max_allocated": 2602243072,
+          "reserved": 3133145088
+        },
+        {
+          "name": "after_forward_policy_1",
+          "allocated": 1997173760,
+          "max_allocated": 2602243072,
+          "reserved": 3760193536,
+          "output_shape": [
+            4,
+            256,
+            151936
+          ],
+          "output_nbytes": 622329856
+        },
+        {
+          "name": "after_forward_value_1",
+          "allocated": 2620163072,
+          "max_allocated": 2620163072,
+          "reserved": 4383047680,
+          "output_shape": [
+            4,
+            256
+          ],
+          "output_nbytes": 4096
+        },
+        {
+          "name": "before_gather_2",
+          "allocated": 2620172800,
+          "max_allocated": 2620188160,
+          "reserved": 4383047680,
+          "logits_shape": [
+            4,
+            256,
+            151936
+          ],
+          "logits_nbytes": 622329856
+        },
+        {
+          "name": "after_gather_2",
+          "allocated": 3240933888,
+          "max_allocated": 3861686784,
+          "reserved": 4383047680
+        },
+        {
+          "name": "before_entropy",
+          "allocated": 3240953856,
+          "max_allocated": 3861686784,
+          "reserved": 4383047680,
+          "logits_shape": [
+            4,
+            255,
+            151936
+          ],
+          "logits_nbytes": 619898880
+        },
+        {
+          "name": "after_entropy",
+          "allocated": 4482468864,
+          "max_allocated": 5103228928,
+          "reserved": 5624561664
+        },
+        {
+          "name": "before_backward",
+          "allocated": 4482475008,
+          "max_allocated": 5103228928,
+          "reserved": 5624561664
+        },
+        {
+          "name": "after_backward",
+          "allocated": 2665421312,
+          "max_allocated": 6344745472,
+          "reserved": 8111783936
+        },
+        {
+          "name": "after_step",
+          "allocated": 289762816,
+          "max_allocated": 6344745472,
+          "reserved": 8111783936
+        }
+      ]
+    },
+    {
+      "algorithm": "dpo",
+      "batch": 4,
+      "time": 512,
+      "seed": 0,
+      "status": "ok",
+      "weights_resident_bytes": 95001600,
+      "full_step_peak_bytes": 6398460416,
+      "product_B_T_V_bytes": 1244659712,
+      "product_B_Tm1_V_bytes": 1242228736,
+      "marks": [
+        {
+          "name": "weights_resident",
+          "allocated": 95001600,
+          "max_allocated": 95001600,
+          "reserved": 643825664,
+          "policy_param_bytes": 38978176,
+          "reference_param_bytes": 38978176
+        },
+        {
+          "name": "after_forward_policy_1",
+          "allocated": 1384643584,
+          "max_allocated": 1384643584,
+          "reserved": 1900019712,
+          "output_shape": [
+            4,
+            512,
+            151936
+          ],
+          "output_nbytes": 1244659712
+        },
+        {
+          "name": "before_gather_1",
+          "allocated": 1384643584,
+          "max_allocated": 1384643584,
+          "reserved": 1900019712,
+          "logits_shape": [
+            4,
+            512,
+            151936
+          ],
+          "logits_nbytes": 1244659712
+        },
+        {
+          "name": "after_gather_1",
+          "allocated": 2626880512,
+          "max_allocated": 3869101056,
+          "reserved": 4387241984
+        },
+        {
+          "name": "after_forward_policy_2",
+          "allocated": 2670724608,
+          "max_allocated": 3869101056,
+          "reserved": 4395630592,
+          "output_shape": [
+            4,
+            512,
+            151936
+          ],
+          "output_nbytes": 1244659712
+        },
+        {
+          "name": "before_gather_2",
+          "allocated": 2670724608,
+          "max_allocated": 3869101056,
+          "reserved": 4395630592,
+          "logits_shape": [
+            4,
+            512,
+            151936
+          ],
+          "logits_nbytes": 1244659712
+        },
+        {
+          "name": "after_gather_2",
+          "allocated": 3912961536,
+          "max_allocated": 5155182080,
+          "reserved": 5639241728
+        },
+        {
+          "name": "after_forward_reference_1",
+          "allocated": 3914002432,
+          "max_allocated": 5155182080,
+          "reserved": 5643436032,
+          "output_shape": [
+            4,
+            512,
+            151936
+          ],
+          "output_nbytes": 1244659712
+        },
+        {
+          "name": "before_gather_3",
+          "allocated": 3914002432,
+          "max_allocated": 5155182080,
+          "reserved": 5643436032,
+          "logits_shape": [
+            4,
+            512,
+            151936
+          ],
+          "logits_nbytes": 1244659712
+        },
+        {
+          "name": "after_gather_3",
+          "allocated": 3914010624,
+          "max_allocated": 6398459904,
+          "reserved": 6887047168
+        },
+        {
+          "name": "after_forward_reference_2",
+          "allocated": 3914002944,
+          "max_allocated": 6398459904,
+          "reserved": 6887047168,
+          "output_shape": [
+            4,
+            512,
+            151936
+          ],
+          "output_nbytes": 1244659712
+        },
+        {
+          "name": "before_gather_4",
+          "allocated": 3914002944,
+          "max_allocated": 6398459904,
+          "reserved": 6887047168,
+          "logits_shape": [
+            4,
+            512,
+            151936
+          ],
+          "logits_nbytes": 1244659712
+        },
+        {
+          "name": "after_gather_4",
+          "allocated": 3914011136,
+          "max_allocated": 6398460416,
+          "reserved": 6887047168
+        },
+        {
+          "name": "before_backward",
+          "allocated": 2667247616,
+          "max_allocated": 6398460416,
+          "reserved": 6887047168
+        },
+        {
+          "name": "after_backward",
+          "allocated": 134066176,
+          "max_allocated": 6398460416,
+          "reserved": 6887047168
+        },
+        {
+          "name": "after_step",
+          "allocated": 211941888,
+          "max_allocated": 6398460416,
+          "reserved": 6887047168
+        }
+      ]
+    },
+    {
+      "algorithm": "ppo",
+      "batch": 4,
+      "time": 512,
+      "seed": 0,
+      "temperature": 1.0,
+      "status": "ok",
+      "weights_resident_bytes": 114450432,
+      "full_step_peak_bytes": 12596098560,
+      "product_B_T_V_bytes": 1244659712,
+      "product_B_Tm1_V_bytes": 1242228736,
+      "reference_forward_to_gather_bytes": 1245708288,
+      "entropy_live_delta_bytes": 2484458496,
+      "marks": [
+        {
+          "name": "weights_resident",
+          "allocated": 114450432,
+          "max_allocated": 114450432,
+          "reserved": 643825664,
+          "policy_param_bytes": 38978176,
+          "reference_param_bytes": 38978176,
+          "value_param_bytes": 19447940
+        },
+        {
+          "name": "after_forward_reference_1",
+          "allocated": 1361298432,
+          "max_allocated": 1361560576,
+          "reserved": 1893728256,
+          "output_shape": [
+            4,
+            512,
+            151936
+          ],
+          "output_nbytes": 1244659712
+        },
+        {
+          "name": "before_gather_1",
+          "allocated": 2607006720,
+          "max_allocated": 2607006720,
+          "reserved": 3139436544,
+          "logits_shape": [
+            4,
+            512,
+            151936
+          ],
+          "logits_nbytes": 1244659712
+        },
+        {
+          "name": "after_gather_1",
+          "allocated": 2607014912,
+          "max_allocated": 5091464192,
+          "reserved": 5626658816
+        },
+        {
+          "name": "after_forward_policy_1",
+          "allocated": 3896673280,
+          "max_allocated": 5091464192,
+          "reserved": 6878658560,
+          "output_shape": [
+            4,
+            512,
+            151936
+          ],
+          "output_nbytes": 1244659712
+        },
+        {
+          "name": "after_forward_value_1",
+          "allocated": 5142651904,
+          "max_allocated": 5142651904,
+          "reserved": 8124366848,
+          "output_shape": [
+            4,
+            512
+          ],
+          "output_nbytes": 8192
+        },
+        {
+          "name": "before_gather_2",
+          "allocated": 5142669824,
+          "max_allocated": 5142701568,
+          "reserved": 8124366848,
+          "logits_shape": [
+            4,
+            512,
+            151936
+          ],
+          "logits_nbytes": 1244659712
+        },
+        {
+          "name": "after_gather_2",
+          "allocated": 6384906752,
+          "max_allocated": 7627127296,
+          "reserved": 8124366848
+        },
+        {
+          "name": "before_entropy",
+          "allocated": 6384944128,
+          "max_allocated": 7627127296,
+          "reserved": 8124366848,
+          "logits_shape": [
+            4,
+            511,
+            151936
+          ],
+          "logits_nbytes": 1242228736
+        },
+        {
+          "name": "after_entropy",
+          "allocated": 8869402624,
+          "max_allocated": 10111638528,
+          "reserved": 10611589120
+        },
+        {
+          "name": "before_backward",
+          "allocated": 8869412864,
+          "max_allocated": 10111638528,
+          "reserved": 10611589120
+        },
+        {
+          "name": "after_backward",
+          "allocated": 5157957120,
+          "max_allocated": 12596098560,
+          "reserved": 15592325120
+        },
+        {
+          "name": "after_step",
+          "allocated": 289787392,
+          "max_allocated": 12596098560,
+          "reserved": 15592325120
+        }
+      ]
+    }
+  ],
+  "b8_estimate": {
+    "ran": false,
+    "formula": "(peak - weights_resident) * 8 / batch + weights_resident",
+    "ppo_full_step_bytes": 25077746688,
+    "source": "ppo batch 4 time 512 full_step_peak_bytes"
+  },
+  "gather_label": "log_softmax"
+}
