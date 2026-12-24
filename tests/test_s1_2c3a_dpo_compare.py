@@ -34,7 +34,7 @@ from transformers import AutoModelForCausalLM
 
 from rlpost.batching import chat_pairs
 from rlpost.config import HH_RLHF_DATASET, HH_RLHF_REVISION
-from rlpost.dataset import PreferenceRow, parse_hh_transcript
+from rlpost.dataset import PreferenceRow, load_preferences, parse_hh_transcript
 from rlpost.dpo_compare import (
     CARVE_SEED,
     TIMED_REGION,
@@ -498,6 +498,32 @@ def test_pad_matches_chat_pairs() -> None:
     assert padded.keys() == collated.keys()
     for key in collated:
         assert torch.equal(padded[key], collated[key])
+
+
+def test_train_and_held_out_rows_match_for_spec_seeds_1_2_and_3(tmp_path: Path) -> None:
+    """spec.seed 1, 2, and 3 keep one carve. dataset.seed stays 42."""
+    rows = _rows()
+    tokenizer = tiny_tokenizer()
+    loaded = []
+    for seed in (1, 2, 3):
+        spec = _write_spec(
+            tmp_path / f"seed-{seed}",
+            seed=seed,
+            slice_size=4,
+            held_out_size=2,
+            dev_size=0,
+        )
+        config = loader_config(spec)
+        assert config.seed == CARVE_SEED
+        prefs = load_preferences(config, tokenizer, rows=rows)
+        assert prefs.seed == CARVE_SEED
+        loaded.append(prefs)
+    assert loaded[0].train == loaded[1].train == loaded[2].train
+    assert loaded[0].held_out == loaded[1].held_out == loaded[2].held_out
+    assert len(loaded[0].train) == 4
+    assert len(loaded[0].held_out) == 2
+    other = load_preferences(config.model_copy(update={"seed": 0}), tokenizer, rows=rows)
+    assert (other.train, other.held_out) != (loaded[0].train, loaded[0].held_out)
 
 
 def test_row_order_is_a_bijection_and_does_not_touch_the_global_rng() -> None:
